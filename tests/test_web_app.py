@@ -67,10 +67,10 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         config = json.loads(body.decode("utf-8"))
         self.assertEqual(config["bitrates"], [96, 128, 192, 320])
-        self.assertEqual(config["version"], "0.3.7")
+        self.assertEqual(config["version"], "0.3.8")
         status, headers, page = self.get("/")
         self.assertEqual(status, 200)
-        self.assertIn("声场", page.decode("utf-8"))
+        self.assertIn("天天下载", page.decode("utf-8"))
         self.assertIn("music.163.com", headers.get("Content-Security-Policy", ""))
 
     def test_detects_existing_local_workbench(self):
@@ -100,6 +100,30 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("auditionLyric", html)
         self.assertIn("/api/lyrics", script)
         self.assertIn("updateAuditionLyric", script)
+
+    def test_playlist_and_search_workbench_ui(self):
+        status, _, page = self.get("/")
+        self.assertEqual(status, 200)
+        html = page.decode("utf-8")
+        self.assertIn("playSelectedBtn", html)
+        self.assertIn("连播所选", html)
+        self.assertIn("auditionPrev", html)
+        self.assertIn("auditionNext", html)
+        self.assertIn("quick-chip", html)
+        self.assertIn("search-workbench", html)
+        status, _, body = self.get("/app.js")
+        self.assertEqual(status, 200)
+        script = body.decode("utf-8")
+        self.assertIn("startPlaylist", script)
+        self.assertIn("moveInPlaylist", script)
+        self.assertIn("handleAuditionEnded", script)
+        self.assertIn("queuePos", script)
+        status, _, css_body = self.get("/styles.css")
+        self.assertEqual(status, 200)
+        css = css_body.decode("utf-8")
+        self.assertIn(".audition-lyric::after", css)
+        self.assertIn("justify-content: center", css)
+        self.assertIn("font-weight: 400 !important", css)
 
     def test_lyrics_endpoint_returns_synced_lines(self):
         fake_result = {
@@ -152,6 +176,113 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["episodes"][0]["title"], "翠姐姐回娘家")
         self.assertEqual(collect.call_args.args[0].query, "翠姐姐回娘家")
+
+    def test_multi_source_search_merges_and_reindexes(self):
+        rss_episode = public_audio.Episode(
+            index=1,
+            title="RSS Track",
+            podcast="公开测试专辑",
+            author="RSS 作者",
+            feed_url="https://example.com/feed.xml",
+            page_url="https://example.com/episode/1",
+            enclosure_url="https://example.com/audio.m4a",
+            enclosure_type="audio/x-m4a",
+            declared_length=2048,
+            description="",
+            pub_date="",
+        )
+        audius_episode = public_audio.Episode(
+            index=0,
+            title="Audius Track",
+            podcast="Audius",
+            author="Audius Artist",
+            feed_url="",
+            page_url="https://audius.co/artist/track",
+            enclosure_url="https://cdn.example.com/stream",
+            enclosure_type="audio/mpeg",
+            declared_length=0,
+            description="",
+            pub_date="",
+            source="audius",
+            source_label="Audius",
+            cover_url="https://cdn.example.com/cover.jpg",
+            download_allowed=False,
+            duration=180,
+        )
+        with mock.patch.object(web_app, "collect_episodes", return_value=([rss_episode], [])) as rss_collect, mock.patch.object(
+            web_app, "search_music_source", return_value=[audius_episode]
+        ) as api_search:
+            status, payload = self.post(
+                "/api/search",
+                {"query": "lofi", "sources": ["audius", "rss"], "jamendo_client_id": ""},
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["provider"], "multi")
+        self.assertEqual(payload["sources"], ["rss", "audius"])
+        self.assertEqual(payload["source_counts"], {"rss": 1, "audius": 1})
+        self.assertEqual([item["index"] for item in payload["episodes"]], [1, 2])
+        self.assertEqual([item["source"] for item in payload["episodes"]], ["rss", "audius"])
+        self.assertEqual(payload["episodes"][1]["source_label"], "Audius")
+        self.assertEqual(payload["episodes"][1]["cover_url"], "https://cdn.example.com/cover.jpg")
+        self.assertFalse(payload["episodes"][1]["download_allowed"])
+        self.assertEqual(payload["episodes"][1]["duration"], 180)
+        self.assertEqual(rss_collect.call_args.args[0].query, "lofi")
+        self.assertEqual(api_search.call_args.args[:2], ("audius", "lofi"))
+
+    def test_multi_source_search_collects_partial_errors(self):
+        with mock.patch.object(web_app, "collect_episodes", return_value=([], ["rss 暂时不可用"])), mock.patch.object(
+            web_app, "search_music_source", side_effect=public_audio.AudioDownloaderError("需要凭证")
+        ):
+            status, payload = self.post("/api/search", {"query": "lofi", "sources": ["rss", "soundcloud"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["episodes"], [])
+        self.assertEqual(payload["errors"], ["当前环境下已全部列举"])
+        self.assertNotIn("需要凭证", json.dumps(payload, ensure_ascii=False))
+        self.assertNotIn("rss 暂时不可用", json.dumps(payload, ensure_ascii=False))
+
+    def test_search_requires_at_least_one_source(self):
+        status, payload = self.post("/api/search", {"query": "lofi", "sources": []})
+        self.assertEqual(status, 400)
+        self.assertIn("音源", payload["error"])
+
+    def test_download_rejects_listen_only_source(self):
+        episode = self.sample_episode()
+        episode.update({"source": "audius", "source_label": "Audius", "download_allowed": False})
+        status, payload = self.post(
+            "/api/download",
+            {"episode": episode, "bitrate": 128, "output_dir": tempfile.gettempdir()},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("试听", payload["error"])
+
+    def test_config_and_ui_expose_public_music_apis(self):
+        status, _, body = self.get("/api/config")
+        self.assertEqual(status, 200)
+        config = json.loads(body.decode("utf-8"))
+        self.assertEqual(config["search_sources"], ["rss", "jamendo", "audius", "archive", "soundcloud"])
+        self.assertIn("jamendo_configured", config)
+        self.assertIn("soundcloud_configured", config)
+        status, _, page = self.get("/")
+        html = page.decode("utf-8")
+        for token in ("sourcePicker", "jamendoClientId", "data-source-status", "sourceSummary", "Internet Archive", "SoundCloud"):
+            self.assertIn(token, html)
+        status, _, script_body = self.get("/app.js")
+        script = script_body.decode("utf-8")
+        self.assertIn("getSelectedSources", script)
+        self.assertIn("jamendo_client_id", script)
+        self.assertIn("download_allowed", script)
+        self.assertIn("renderSourceSummary", script)
+        self.assertIn("当前环境下已全部列举", script)
+        self.assertIn('class="btn btn-primary btn-compact back-to-search"', html)
+        self.assertNotIn("audition-timeline", html)
+        self.assertNotIn("playerWaveBars", html)
+        self.assertNotIn("auditionSeek", script)
+        self.assertIn('/guard.js', html)
+        status, _, guard_body = self.get("/guard.js")
+        self.assertEqual(status, 200)
+        guard = guard_body.decode("utf-8")
+        self.assertIn("contextmenu", guard)
+        self.assertIn("f12", guard)
 
     def test_preview_streams_public_audio_with_range(self):
         class FakeResponse:

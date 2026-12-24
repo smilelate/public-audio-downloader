@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "public-audio-downloader"
-version = "0.3.7"
+version = "0.3.8"
 description = "Search public podcasts, download public RSS audio as MP3, and run a local multi-bitrate HTML workbench"
 readme = "README.md"
 requires-python = ">=3.10"

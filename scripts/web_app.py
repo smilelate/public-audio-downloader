@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import sys
 import threading
 import urllib.error
@@ -13,22 +14,25 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 from lyrics import find_synced_lyrics
+from music_sources import SOURCE_LABELS, search_music_source, soundcloud_configured
 from public_audio import (
-    USER_AGENT,
     AudioDownloaderError,
     Episode,
     collect_episodes,
     download_episode,
     nested_download_candidates,
+    request_headers_for,
 )
 
-APP_VERSION = "0.3.7"
+APP_VERSION = "0.3.8"
 ALLOWED_BITRATES = (96, 128, 192, 320)
+SEARCH_SOURCES = ("rss", "jamendo", "audius", "archive", "soundcloud")
 MAX_REQUEST_BYTES = 1_000_000
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
@@ -63,6 +67,13 @@ def episode_from_payload(value: object) -> Episode:
             declared_length=max(0, int(value.get("declared_length") or 0)),
             description="",
             pub_date=str(value.get("pub_date", "")).strip(),
+            source=str(value.get("source", "rss")).strip()[:32] or "rss",
+            source_label=str(value.get("source_label", "")).strip()[:64] or "公开 RSS",
+            license=str(value.get("license", "")).strip()[:600],
+            cover_url=str(value.get("cover_url", "")).strip()[:1000],
+            download_url=str(value.get("download_url", "")).strip()[:2000],
+            download_allowed=value.get("download_allowed") is not False,
+            duration=max(0, int(value.get("duration") or 0)),
         )
     except (TypeError, ValueError) as exc:
         raise AudioDownloaderError("音频条目字段无效。") from exc
@@ -70,6 +81,12 @@ def episode_from_payload(value: object) -> Episode:
         raise AudioDownloaderError("音频标题不能为空。")
     if urlparse(episode.enclosure_url).scheme not in {"http", "https"}:
         raise AudioDownloaderError("仅支持公开 HTTP(S) 音频地址。")
+    if episode.download_url and urlparse(episode.download_url).scheme not in {"http", "https"}:
+        raise AudioDownloaderError("下载地址必须为公开 HTTP(S) 地址。")
+    if episode.cover_url and urlparse(episode.cover_url).scheme not in {"http", "https"}:
+        episode.cover_url = ""
+    if not episode.download_allowed:
+        episode.download_url = ""
     return episode
 
 
@@ -145,6 +162,92 @@ def preview_content_type(value: str, url: str) -> str:
     return guesses.get(suffix, "audio/mpeg")
 
 
+def parse_search_sources(payload: dict) -> list[str]:
+    raw = payload.get("sources")
+    if raw is None:
+        raw = payload.get("source")
+    if raw is None:
+        return ["rss"]
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise AudioDownloaderError("音源参数格式无效。")
+    chosen: set[str] = set()
+    for item in raw:
+        source = str(item).strip().casefold()
+        if source in SEARCH_SOURCES:
+            chosen.add(source)
+    if not chosen:
+        raise AudioDownloaderError("请至少选择一个检索音源。")
+    return [source for source in SEARCH_SOURCES if source in chosen]
+
+
+def collect_selected_sources(
+    payload: dict,
+    query: str,
+    artist: str | None,
+    album: str | None,
+    aliases: list[str],
+) -> tuple[list[str], list[Episode], list[str], dict[str, int]]:
+    sources = parse_search_sources(payload)
+    namespace = argparse.Namespace(
+        query=query,
+        artist=artist,
+        alias=aliases[:10],
+        feed=None,
+        album=[album] if album else None,
+        country="cn",
+        limit=20,
+        max_results=100,
+    )
+    jamendo_client_id = str(payload.get("jamendo_client_id", "")).strip()[:200]
+
+    def collect_one(source: str) -> tuple[list[Episode], list[str]]:
+        if source == "rss":
+            try:
+                return collect_episodes(namespace)
+            except AudioDownloaderError as exc:
+                return [], [str(exc)]
+        try:
+            episodes = search_music_source(
+                source,
+                query,
+                artist or "",
+                jamendo_client_id=jamendo_client_id,
+                limit=20,
+            )
+            return episodes, []
+        except AudioDownloaderError as exc:
+            return [], [str(exc)]
+        except Exception as exc:  # Keep other selected sources working.
+            return [], [f"接口异常：{exc}"]
+
+    if len(sources) == 1:
+        collected = [collect_one(sources[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(sources))) as pool:
+            futures = [pool.submit(collect_one, source) for source in sources]
+            collected = [future.result() for future in futures]
+
+    episodes: list[Episode] = []
+    errors: list[str] = []
+    source_counts: dict[str, int] = {}
+    for source, (items, source_errors) in zip(sources, collected):
+        label = SOURCE_LABELS.get(source, source)
+        source_counts[source] = len(items)
+        for episode in items:
+            episode.source = source
+            episode.source_label = label
+            episode.index = len(episodes) + 1
+            episodes.append(episode)
+        for error in source_errors:
+            message = str(error).strip()
+            if message and not message.startswith(f"{label}："):
+                message = f"{label}：{message}"
+            errors.append(message)
+    return sources, episodes, errors, source_counts
+
+
 class AppHandler(BaseHTTPRequestHandler):
     server_version = "PublicAudioWeb/" + APP_VERSION
 
@@ -181,7 +284,7 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data:; frame-src https://music.163.com; "
+                "img-src 'self' data: https:; frame-src https://music.163.com; "
                 "connect-src 'self'; base-uri 'none'; form-action 'self'",
             )
         self.end_headers()
@@ -214,6 +317,10 @@ class AppHandler(BaseHTTPRequestHandler):
                     "default_output": str(default_output_dir()),
                     "bitrates": list(ALLOWED_BITRATES),
                     "providers": ["rss", "qq", "netease"],
+                    "search_sources": list(SEARCH_SOURCES),
+                    "source_labels": {source: SOURCE_LABELS[source] for source in SEARCH_SOURCES},
+                    "jamendo_configured": bool(os.environ.get("JAMENDO_CLIENT_ID", "").strip()),
+                    "soundcloud_configured": soundcloud_configured(),
                 }
             )
             return
@@ -242,6 +349,7 @@ class AppHandler(BaseHTTPRequestHandler):
             "/index.html": "index.html",
             "/styles.css": "styles.css",
             "/app.js": "app.js",
+            "/guard.js": "guard.js",
         }
         if path == "/favicon.ico":
             self.send_response(204)
@@ -293,7 +401,7 @@ class AppHandler(BaseHTTPRequestHandler):
             return
         last_error = "没有可用的公开音频地址。"
         for candidate in nested_download_candidates(source):
-            headers = {"User-Agent": USER_AGENT, "Accept": "audio/*,*/*"}
+            headers = request_headers_for(candidate, "audio/*,*/*")
             range_header = self.headers.get("Range")
             if range_header:
                 headers["Range"] = range_header
@@ -346,27 +454,24 @@ class AppHandler(BaseHTTPRequestHandler):
             aliases = [str(part).strip()[:120] for part in aliases_value if str(part).strip()]
         else:
             aliases = []
-        namespace = argparse.Namespace(
-            query=query,
-            artist=artist,
-            alias=aliases[:10],
-            feed=None,
-            album=[album] if album else None,
-            country="cn",
-            limit=20,
-            max_results=100,
-        )
-        episodes, errors = collect_episodes(namespace)
+        sources, episodes, errors, source_counts = collect_selected_sources(payload, query, artist, album, aliases)
+        # Never expose upstream URLs, hosts or raw exception text in the browser.
+        public_errors = ["当前环境下已全部列举"] if errors else []
         self.send_json(
             {
-                "provider": "rss",
+                "provider": sources[0] if len(sources) == 1 else "multi",
+                "sources": sources,
+                "source_labels": {source: SOURCE_LABELS.get(source, source) for source in sources},
+                "source_counts": source_counts,
                 "episodes": [episode.public_dict() for episode in episodes],
-                "errors": errors,
+                "errors": public_errors,
             }
         )
 
     def handle_download(self, payload: dict) -> None:
         episode = episode_from_payload(payload.get("episode"))
+        if not episode.download_allowed:
+            raise AudioDownloaderError("该来源未开放下载权限，仅支持在线试听。")
         try:
             bitrate = int(payload.get("bitrate", 128))
         except (TypeError, ValueError) as exc:

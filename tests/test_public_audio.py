@@ -141,6 +141,71 @@ class PublicAudioTests(unittest.TestCase):
             self.assertTrue(skipped["skipped"])
             self.assertEqual(convert.call_count, 1)
 
+    def test_download_uses_api_download_url_and_rejects_listen_only(self):
+        episode = public_audio.Episode(
+            index=1,
+            title="开放下载曲目",
+            podcast="Audius",
+            author="测试音乐人",
+            feed_url="",
+            page_url="https://audius.co/test",
+            enclosure_url="https://cdn.example.com/stream",
+            enclosure_type="audio/mpeg",
+            declared_length=0,
+            description="",
+            pub_date="",
+            source="audius",
+            source_label="Audius",
+            download_url="https://cdn.example.com/original",
+            download_allowed=True,
+        )
+        requested_urls = []
+
+        def fake_download(url, target_without_suffix, progress=None):
+            requested_urls.append(url)
+            target_without_suffix.parent.mkdir(parents=True, exist_ok=True)
+            source = target_without_suffix.with_suffix(".mp3")
+            source.write_bytes(b"ID3" + b"0" * 1024)
+            return source, url, 1024, "audio/mpeg"
+
+        def fake_convert(source, target, bitrate, title):
+            target.write_bytes(b"ID3" + b"1" * 1024)
+            return bitrate
+
+        with tempfile.TemporaryDirectory() as output_dir, tempfile.TemporaryDirectory() as data_dir, mock.patch.dict(
+            os.environ, {"PUBLIC_AUDIO_DATA_DIR": data_dir}
+        ), mock.patch.object(
+            public_audio, "download_source", side_effect=fake_download
+        ), mock.patch.object(
+            public_audio, "convert_to_mp3", side_effect=fake_convert
+        ), mock.patch.object(public_audio, "verify_audio", return_value=None):
+            result = public_audio.download_episode(
+                episode, Path(output_dir), bitrate="128k", overwrite=False, verify=True
+            )
+        self.assertEqual(requested_urls, ["https://cdn.example.com/original"])
+        self.assertEqual(result["filename"], "01_开放下载曲目.mp3")
+
+        listen_only = public_audio.Episode(
+            index=2,
+            title="仅试听曲目",
+            podcast="Audius",
+            author="测试音乐人",
+            feed_url="",
+            page_url="https://audius.co/test2",
+            enclosure_url="https://cdn.example.com/stream2",
+            enclosure_type="audio/mpeg",
+            declared_length=0,
+            description="",
+            pub_date="",
+            source="audius",
+            source_label="Audius",
+            download_allowed=False,
+        )
+        with tempfile.TemporaryDirectory() as output_dir:
+            with self.assertRaises(public_audio.AudioDownloaderError) as raised:
+                public_audio.download_episode(listen_only, Path(output_dir), bitrate="128k")
+        self.assertIn("试听", str(raised.exception))
+
     def test_ffmpeg_subprocess_is_hidden_on_windows(self):
         if sys.platform != "win32":
             self.skipTest("Windows-specific subprocess flag")

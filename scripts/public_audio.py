@@ -51,6 +51,13 @@ class Episode:
     declared_length: int
     description: str
     pub_date: str
+    source: str = "rss"
+    source_label: str = "公开 RSS"
+    license: str = ""
+    cover_url: str = ""
+    download_url: str = ""
+    download_allowed: bool = True
+    duration: int = 0
 
     def public_dict(self) -> dict:
         data = asdict(self)
@@ -110,10 +117,20 @@ def nested_download_candidates(url: str) -> list[str]:
     return candidates
 
 
+def request_headers_for(url: str, accept: str = "*/*") -> dict[str, str]:
+    """Build request headers and attach SoundCloud OAuth only for SoundCloud hosts."""
+    headers = {"User-Agent": USER_AGENT, "Accept": accept}
+    host = (urllib.parse.urlparse(url).hostname or "").casefold()
+    token = os.environ.get("SOUNDCLOUD_ACCESS_TOKEN", "").strip()
+    if token and (host == "soundcloud.com" or host.endswith(".soundcloud.com")):
+        headers["Authorization"] = f"OAuth {token}"
+    return headers
+
+
 def request_bytes(url: str, accept: str = "*/*") -> tuple[bytes, str]:
     if urllib.parse.urlparse(url).scheme not in {"http", "https"}:
         raise AudioDownloaderError(f"仅支持 HTTP(S) 地址：{url}")
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+    request = urllib.request.Request(url, headers=request_headers_for(url, accept))
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
             data = response.read()
@@ -297,13 +314,13 @@ def verify_audio(path: Path) -> None:
         raise AudioDownloaderError(f"音频校验失败：{path.name}（{result.stderr.strip()}）")
 
 
-def convert_to_mp3(source: Path, target: Path, bitrate: str, title: str) -> None:
+def convert_to_mp3(source: Path, target: Path, bitrate: str, title: str, album: str = "Public RSS Audio") -> None:
     if not re.fullmatch(r"\d{2,4}k", bitrate):
         raise AudioDownloaderError("码率应采用 96k、128k、192k 等格式。")
     command = [
         ffmpeg_executable(), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
         "-vn", "-codec:a", "libmp3lame", "-b:a", bitrate, "-ar", "44100",
-        "-metadata", f"title={title}", "-metadata", "album=Public RSS Audio", str(target),
+        "-metadata", f"title={title}", "-metadata", f"album={album}", str(target),
     ]
     result = subprocess.run(
         command,
@@ -333,7 +350,7 @@ def download_source(
     for candidate in nested_download_candidates(url):
         part = target_without_suffix.with_suffix(".part")
         try:
-            request = urllib.request.Request(candidate, headers={"User-Agent": USER_AGENT, "Accept": "audio/*,*/*"})
+            request = urllib.request.Request(candidate, headers=request_headers_for(candidate, "audio/*,*/*"))
             with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response, part.open("wb") as handle:
                 content_type = response.headers.get("Content-Type", "")
                 if "text/html" in content_type.casefold():
@@ -440,6 +457,9 @@ def download_episode(
 ) -> dict:
     output_dir = output_dir.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    if not getattr(episode, "download_allowed", True):
+        raise AudioDownloaderError("该来源未开放下载权限，仅支持在线试听。")
+    download_source_url = getattr(episode, "download_url", "") or episode.enclosure_url
     filename = f"{episode.index:02d}_{sanitize_filename(episode.title)}.mp3"
     destination = output_dir / filename
     if destination.exists() and not overwrite:
@@ -449,7 +469,7 @@ def download_episode(
     with tempfile.TemporaryDirectory(prefix=".public-audio-", dir=output_dir) as temporary_dir:
         temporary_root = Path(temporary_dir)
         source, resolved_url, source_bytes, content_type = download_source(
-            episode.enclosure_url,
+            download_source_url,
             temporary_root / f"episode_{episode.index:04d}",
             progress=progress,
         )
@@ -477,6 +497,10 @@ def download_episode(
         "page_url": episode.page_url,
         "feed_url": episode.feed_url,
         "enclosure_url": episode.enclosure_url,
+        "download_url": download_source_url,
+        "source": episode.source,
+        "source_label": episode.source_label,
+        "license": episode.license,
         "resolved_audio_url": resolved_url,
         "source_content_type": content_type,
         "source_bytes": source_bytes,

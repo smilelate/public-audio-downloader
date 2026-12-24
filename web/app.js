@@ -1,11 +1,34 @@
+const KNOWN_SOURCES = ["rss", "jamendo", "audius", "archive", "soundcloud"];
+const DEFAULT_SOURCES = ["rss", "audius", "archive"];
+const SOURCES_STORAGE_KEY = "sx_sources_v1";
+const JAMENDO_STORAGE_KEY = "sx_jamendo_client_id";
+
+function loadSavedSources() {
+  try {
+    const raw = localStorage.getItem(SOURCES_STORAGE_KEY);
+    if (!raw) return DEFAULT_SOURCES.slice();
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed)
+      ? KNOWN_SOURCES.filter((source) => parsed.includes(source))
+      : [];
+    return list.length ? list : DEFAULT_SOURCES.slice();
+  } catch {
+    return DEFAULT_SOURCES.slice();
+  }
+}
+
 const state = {
   config: {
-    version: "0.3.7",
+    version: "0.3.8",
     default_output: "",
     bitrates: [96, 128, 192, 320],
+    search_sources: KNOWN_SOURCES,
+    jamendo_configured: false,
+    soundcloud_configured: false,
   },
   view: "search",
   provider: "rss",
+  sources: new Set(loadSavedSources()),
   episodes: [],
   selected: new Set(),
   isSearching: false,
@@ -15,6 +38,8 @@ const state = {
   audition: {
     index: null,
     episode: null,
+    queue: [],
+    queuePos: -1,
     lyricLines: [],
     lyricIndex: -1,
     lyricSource: "",
@@ -35,6 +60,10 @@ const elements = {
   officialPanel: document.querySelector("#officialPanel"),
   rssContent: document.querySelector("#rssContent"),
   officialContent: document.querySelector("#officialContent"),
+  sourceInputs: Array.from(document.querySelectorAll('input[name="source"]')),
+  jamendoConfig: document.querySelector("#jamendoConfig"),
+  jamendoClientId: document.querySelector("#jamendoClientId"),
+  sourceSummary: document.querySelector("#sourceSummary"),
   searchForm: document.querySelector("#searchForm"),
   query: document.querySelector("#query"),
   artist: document.querySelector("#artist"),
@@ -61,8 +90,11 @@ const elements = {
   resultsArea: document.querySelector("#resultsArea"),
   resultsList: document.querySelector("#resultsList"),
   selectAll: document.querySelector("#selectAll"),
+  playSelectedBtn: document.querySelector("#playSelectedBtn"),
+  playSelectedCount: document.querySelector("#playSelectedCount"),
   downloadSelectedBtn: document.querySelector("#downloadSelectedBtn"),
   selectedCount: document.querySelector("#selectedCount"),
+  quickChips: Array.from(document.querySelectorAll(".quick-chip")),
   queueSection: document.querySelector("#queueSection"),
   queueSummary: document.querySelector("#queueSummary"),
   queueList: document.querySelector("#queueList"),
@@ -72,6 +104,11 @@ const elements = {
   officialStageLink: document.querySelector("#officialStageLink"),
   officialVinylText: document.querySelector("#officialVinylText"),
   auditionBar: document.querySelector("#auditionBar"),
+  auditionCover: document.querySelector("#auditionCover"),
+  auditionDownload: document.querySelector("#auditionDownload"),
+  auditionMute: document.querySelector("#auditionMute"),
+  auditionPrev: document.querySelector("#auditionPrev"),
+  auditionNext: document.querySelector("#auditionNext"),
   auditionTitle: document.querySelector("#auditionTitle"),
   auditionMeta: document.querySelector("#auditionMeta"),
   auditionLyric: document.querySelector("#auditionLyric"),
@@ -79,9 +116,6 @@ const elements = {
   auditionToggle: document.querySelector("#auditionToggle"),
   auditionClose: document.querySelector("#auditionClose"),
   auditionAudio: document.querySelector("#auditionAudio"),
-  auditionCurrent: document.querySelector("#auditionCurrent"),
-  auditionDuration: document.querySelector("#auditionDuration"),
-  auditionSeek: document.querySelector("#auditionSeek"),
   toast: document.querySelector("#toast"),
 };
 
@@ -118,6 +152,73 @@ function formatType(contentType) {
   if (raw.includes("wav")) return "WAV 来源";
   if (raw.includes("flac")) return "FLAC 来源";
   return raw.split("/").pop().slice(0, 12).toUpperCase();
+}
+
+function hashSeed(value) {
+  let hash = 2166136261;
+  const text = String(value || "");
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function episodeSeed(episode) {
+  return `${Number(episode?.index) || 0}|${episode?.title || ""}|${episode?.enclosure_url || ""}`;
+}
+
+function coverVars(episode) {
+  const hash = hashSeed(episodeSeed(episode));
+  const hue = hash % 360;
+  const hue2 = (hue + 28 + ((hash >> 8) % 24)) % 360;
+  return `--cover-a: hsl(${hue} 52% 52%); --cover-b: hsl(${hue2} 48% 36%);`;
+}
+
+function coverGlyph(title) {
+  const text = String(title || "").trim();
+  if (!text) return "♪";
+  const first = Array.from(text)[0];
+  return /[a-z]/i.test(first) ? first.toUpperCase() : first;
+}
+
+function buildWaveform(seedValue, count = 56) {
+  let state = hashSeed(seedValue) || 1;
+  const bars = [];
+  for (let index = 0; index < count; index += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const random = state / 4294967296;
+    const envelope = 0.55 + 0.45 * Math.sin((index / count) * Math.PI * 2.6 + (hashSeed(seedValue) % 13));
+    const height = Math.max(12, Math.min(100, Math.round((22 + random * 78) * envelope)));
+    bars.push(`<span style="--h:${height}%"></span>`);
+  }
+  return bars.join("");
+}
+
+function formatDate(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return "";
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function updateWaveProgress(container, fraction) {
+  if (!container) return;
+  const bars = Array.from(container.querySelectorAll("span"));
+  const played = Math.round(Math.max(0, Math.min(1, fraction)) * bars.length);
+  bars.forEach((bar, index) => {
+    bar.classList.toggle("is-played", index < played);
+  });
+}
+
+function applyMuteState() {
+  const muted = Boolean(elements.auditionAudio.muted);
+  elements.auditionMute.classList.toggle("is-muted", muted);
+  elements.auditionMute.setAttribute("aria-label", muted ? "取消静音" : "静音");
 }
 
 function formatTime(seconds) {
@@ -216,9 +317,86 @@ function setEmptyState(title, description) {
   elements.resultsArea.hidden = true;
   elements.resultsLoading.hidden = true;
   elements.resultCount.textContent = "0 条结果";
+  if (elements.sourceSummary) {
+    elements.sourceSummary.hidden = true;
+    elements.sourceSummary.classList.remove("is-partial");
+  }
 }
 
-function renderResults(episodes) {
+function getSelectedSources() {
+  const checked = elements.sourceInputs
+    .filter((input) => input.checked)
+    .map((input) => input.value);
+  return KNOWN_SOURCES.filter((source) => checked.includes(source));
+}
+
+function saveSources() {
+  try {
+    localStorage.setItem(SOURCES_STORAGE_KEY, JSON.stringify(Array.from(state.sources)));
+  } catch {
+    /* Storage can be unavailable in private windows; selection still works for this page. */
+  }
+}
+
+function updateSourceStatuses() {
+  const config = state.config || {};
+  const hasJamendoId = Boolean(elements.jamendoClientId?.value.trim());
+  const labels = {
+    rss: "完整下载",
+    jamendo: config.jamendo_configured
+      ? "已配置环境变量"
+      : hasJamendoId
+        ? "使用本地 Client ID"
+        : "需 Client ID",
+    audius: "公开 API",
+    archive: "开放音频",
+    soundcloud: config.soundcloud_configured ? "已配置凭证" : "需 OAuth",
+  };
+  KNOWN_SOURCES.forEach((source) => {
+    const node = document.querySelector(`[data-source-status="${source}"]`);
+    if (node) node.textContent = labels[source] || "";
+  });
+}
+
+function updateSourceUI() {
+  const selected = new Set();
+  elements.sourceInputs.forEach((input) => {
+    const chip = input.closest(".source-chip");
+    if (chip) chip.classList.toggle("is-active", input.checked);
+    if (input.checked) selected.add(input.value);
+  });
+  state.sources = selected;
+  if (elements.jamendoConfig) elements.jamendoConfig.hidden = !selected.has("jamendo");
+  updateSourceStatuses();
+  saveSources();
+}
+
+function renderSourceSummary() {
+  if (!elements.sourceSummary) return;
+  /* Keep only the plain result-count badge; never list upstream sources or errors. */
+  elements.sourceSummary.hidden = true;
+  elements.sourceSummary.textContent = "";
+  elements.sourceSummary.classList.remove("is-partial");
+  elements.sourceSummary.removeAttribute("title");
+}
+
+function licenseTagFor(license) {
+  const text = String(license || "").trim();
+  if (!text) return "";
+  const lower = text.toLowerCase();
+  const isOpen =
+    lower.includes("creativecommons.org") ||
+    lower.includes("publicdomain") ||
+    lower.includes("cc0") ||
+    lower.includes("cc-by") ||
+    lower.includes("cc by") ||
+    lower.includes("attribution") ||
+    lower.includes("sharealike");
+  const label = isOpen ? "开放授权" : "版权保留";
+  return `<span class="tag tag-outline" title="${escapeHtml(text)}">${label}</span>`;
+}
+
+function renderResults(episodes, meta = {}) {
   stopAudition();
   state.episodes = episodes;
   state.selected.clear();
@@ -226,35 +404,82 @@ function renderResults(episodes) {
   elements.selectAll.indeterminate = false;
   elements.resultsList.innerHTML = episodes
     .map((episode) => {
-      const author = episode.author ? `播客/演唱：${episode.author}` : "演唱者未标注";
+      const index = Number(episode.index);
+      const source = KNOWN_SOURCES.includes(episode.source) ? episode.source : "rss";
+      const sourceLabel = episode.source_label || (source === "rss" ? "公开 RSS" : source);
+      const downloadable = episode.download_allowed !== false;
+      const author = episode.author || "演唱者未标注";
+      const podcast = episode.podcast || sourceLabel;
       const size = formatBytes(episode.declared_length);
+      const duration = Number(episode.duration) > 0 ? formatTime(episode.duration) : "";
+      const sizeDisplay = size || (duration ? `时长 ${duration}` : "大小未知");
       const sourceType = formatType(episode.enclosure_type);
+      const date = formatDate(episode.pub_date);
+      const seed = episodeSeed(episode);
+      const licenseTag = licenseTagFor(episode.license);
+      const indexLabel = source === "rss"
+        ? `第 ${String(index).padStart(2, "0")} 期`
+        : `序号 ${String(index).padStart(2, "0")}`;
+      const tagParts = [
+        `<span class="tag tag-source source-${source}">${escapeHtml(sourceLabel)}</span>`,
+        `<span class="tag">${escapeHtml(indexLabel)}</span>`,
+        sourceType ? `<span class="tag">${escapeHtml(sourceType)}</span>` : "",
+        size ? `<span class="tag">源文件 ${escapeHtml(size)}</span>` : "",
+        duration && !size ? `<span class="tag">时长 ${escapeHtml(duration)}</span>` : "",
+        downloadable
+          ? '<span class="tag tag-downloadable">可下载</span>'
+          : '<span class="tag tag-listen-only">仅试听</span>',
+        licenseTag,
+        date ? `<span class="tag">${escapeHtml(date)}</span>` : "",
+        '<span class="tag tag-outline">输出 MP3</span>',
+        episode.page_url ? '<span class="tag tag-outline">含来源链接</span>' : "",
+      ];
+      const tagPlain = [
+        sourceLabel,
+        indexLabel,
+        sourceType,
+        size ? `源文件 ${size}` : "",
+        duration && !size ? `时长 ${duration}` : "",
+        downloadable ? "可下载" : "仅试听",
+        episode.license ? (licenseTag.includes("开放授权") ? "开放授权" : "版权保留") : "",
+        date,
+        "输出 MP3",
+        episode.page_url ? "含来源链接" : "",
+      ].filter(Boolean).join(" · ");
+      const tags = tagParts.filter(Boolean).join("");
+      const coverImage = episode.cover_url
+        ? `<img class="result-cover-img" src="${escapeHtml(episode.cover_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+        : "";
       return `
-        <article class="result-card" data-index="${Number(episode.index)}">
+        <article class="result-card" data-index="${index}" data-source="${source}">
           <label class="check-line result-check" aria-label="选择 ${escapeHtml(episode.title)}">
-            <input class="result-checkbox" type="checkbox" data-index="${Number(episode.index)}">
+            <input class="result-checkbox" type="checkbox" data-index="${index}">
             <span class="check-box"></span>
           </label>
-          <span class="result-index">${String(Number(episode.index)).padStart(2, "0")}</span>
+          <div class="result-cover" style="${coverVars(episode)}" aria-hidden="true">${coverImage}${escapeHtml(coverGlyph(episode.title))}</div>
           <div class="result-body">
             <h3 title="${escapeHtml(episode.title)}">${escapeHtml(episode.title)}</h3>
-            <p class="result-meta">
-              <span class="meta-title">${escapeHtml(episode.podcast || "公开播客")}</span>
-              <span>${escapeHtml(author)}</span>
-              ${size ? `<span>${escapeHtml(size)}</span>` : ""}
-            </p>
-            <div class="result-tags">
-              <span class="tag">公开 RSS</span>
-              ${sourceType ? `<span class="tag tag-neutral">${escapeHtml(sourceType)}</span>` : ""}
-            </div>
+            <p class="result-author" title="${escapeHtml(author)}">${escapeHtml(author)}</p>
+          </div>
+          <button class="result-wave-btn wave-button" type="button" data-index="${index}" aria-label="试听 ${escapeHtml(episode.title)}" title="点击试听 / 暂停">
+            <span class="waveform-bars" data-wave-index="${index}">${buildWaveform(seed)}</span>
+          </button>
+          <div class="result-meta-col">
+            <span class="result-size">${escapeHtml(sizeDisplay)}</span>
+            <span class="result-bitrate" data-bitrate-label title="当前输出码率">${getBitrate()} kbps</span>
+          </div>
+          <div class="result-tags-col">
+            <span class="result-category" title="${escapeHtml(podcast)}">${escapeHtml(podcast)}</span>
+            <div class="result-tags" title="${escapeHtml(tagPlain)}">${tags}</div>
           </div>
           <div class="result-actions">
-            <button class="btn-mini audition-button" type="button" data-index="${Number(episode.index)}" aria-label="试听 ${escapeHtml(episode.title)}">
+            <button class="icon-action audition-button" type="button" data-index="${index}" aria-label="试听 ${escapeHtml(episode.title)}" title="试听">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path class="listen-play-icon" d="M8 5.5v13l10.5-6.5L8 5.5Z"/><path class="listen-pause-icon" d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
-              <span>试听</span>
+              <span class="action-label">试听</span>
             </button>
-            <span class="result-bitrate" data-bitrate-label title="当前输出码率">${getBitrate()} kbps</span>
-            <button class="btn-mini single-download" type="button" data-index="${Number(episode.index)}">下载此条</button>
+            <button class="icon-action single-download" type="button" data-index="${index}" data-downloadable="${downloadable}" aria-label="${downloadable ? `下载 ${escapeHtml(episode.title)}` : `${escapeHtml(episode.title)} 仅支持试听`}" title="${downloadable ? "下载此条" : "该来源未开放下载，仅支持试听"}"${downloadable ? "" : " disabled"}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10.5l4 4 4-4M5 19h14"/></svg>
+            </button>
           </div>
         </article>
       `;
@@ -264,11 +489,14 @@ function renderResults(episodes) {
   elements.resultsEmpty.hidden = true;
   elements.resultsLoading.hidden = true;
   elements.resultsArea.hidden = false;
+  renderSourceSummary(meta);
   updateSelectionUI();
 }
 
 function updateSelectionUI() {
   elements.selectedCount.textContent = String(state.selected.size);
+  elements.playSelectedCount.textContent = String(state.selected.size);
+  elements.playSelectedBtn.disabled = state.selected.size === 0;
   elements.downloadSelectedBtn.disabled = state.isDownloading || state.selected.size === 0;
   elements.selectAll.checked =
     state.episodes.length > 0 && state.selected.size === state.episodes.length;
@@ -282,7 +510,7 @@ function updateSelectionUI() {
     if (checkbox) checkbox.checked = selected;
   });
   elements.resultsList.querySelectorAll(".single-download").forEach((button) => {
-    button.disabled = state.isDownloading;
+    button.disabled = state.isDownloading || button.dataset.downloadable === "false";
   });
 }
 
@@ -303,6 +531,12 @@ function updateAuditionButtons() {
   });
   elements.auditionBar.classList.toggle("is-playing", playing);
   elements.auditionToggle.setAttribute("aria-label", playing ? "暂停试听" : "播放试听");
+  const { queue, queuePos } = state.audition;
+  const inPlaylist = queue.length > 1 && queuePos >= 0;
+  elements.auditionPrev.hidden = !inPlaylist;
+  elements.auditionNext.hidden = !inPlaylist;
+  elements.auditionPrev.disabled = !inPlaylist || queuePos <= 0;
+  elements.auditionNext.disabled = !inPlaylist || queuePos >= queue.length - 1;
 }
 
 function setLyricLine(text, mode = "idle", tooltip = "") {
@@ -454,6 +688,8 @@ function stopAudition() {
   stopLyricLoop();
   state.audition.index = null;
   state.audition.episode = null;
+  state.audition.queue = [];
+  state.audition.queuePos = -1;
   state.audition.lyricLines = [];
   state.audition.lyricIndex = -1;
   state.audition.lyricSource = "";
@@ -464,11 +700,40 @@ function stopAudition() {
   audio.load();
   elements.auditionBar.hidden = true;
   elements.auditionBar.classList.remove("is-playing");
-  elements.auditionCurrent.textContent = "00:00";
-  elements.auditionDuration.textContent = "00:00";
-  elements.auditionSeek.value = "0";
+  elements.auditionCover.textContent = "♪";
+  elements.auditionCover.removeAttribute("style");
+  elements.auditionDownload.disabled = true;
   document.body.classList.remove("has-audition");
   updateAuditionButtons();
+}
+
+function playEpisode(episode, queueIndexes, queuePos) {
+  const index = Number(episode.index);
+  const audio = elements.auditionAudio;
+  stopAudition();
+  state.audition.queue = queueIndexes.slice();
+  state.audition.queuePos = queuePos;
+  state.audition.index = index;
+  state.audition.episode = episode;
+  const author = episode.author ? `作者：${episode.author}` : "演唱者未标注";
+  const total = state.audition.queue.length;
+  const playlistNote = total > 1 ? ` · 连播 ${queuePos + 1}/${total}` : "";
+  const downloadAllowed = episode.download_allowed !== false;
+  elements.auditionTitle.textContent = episode.title;
+  elements.auditionMeta.textContent = `${episode.podcast || episode.source_label || "公开音源"} · ${author}${playlistNote}`;
+  elements.auditionCover.setAttribute("style", coverVars(episode));
+  elements.auditionCover.textContent = coverGlyph(episode.title);
+  elements.auditionDownload.disabled = !downloadAllowed;
+  elements.auditionDownload.title = downloadAllowed ? "下载当前试听音频" : "该来源仅支持试听";
+  elements.auditionDownload.setAttribute("aria-label", downloadAllowed ? "下载当前试听音频" : "该来源仅支持试听");
+  elements.auditionBar.hidden = false;
+  document.body.classList.add("has-audition");
+  applyMuteState();
+  audio.src = `/api/preview?url=${encodeURIComponent(episode.enclosure_url)}`;
+  audio.load();
+  updateAuditionButtons();
+  fetchAuditionLyrics(episode);
+  playAuditionAudio();
 }
 
 function startAudition(episode) {
@@ -479,22 +744,41 @@ function startAudition(episode) {
     else audio.pause();
     return;
   }
-  stopAudition();
-  state.audition.index = index;
-  state.audition.episode = episode;
-  const author = episode.author ? `作者：${episode.author}` : "演唱者未标注";
-  elements.auditionTitle.textContent = episode.title;
-  elements.auditionMeta.textContent = `${episode.podcast || "公开播客"} · ${author}`;
-  elements.auditionCurrent.textContent = "00:00";
-  elements.auditionDuration.textContent = "00:00";
-  elements.auditionSeek.value = "0";
-  elements.auditionBar.hidden = false;
-  document.body.classList.add("has-audition");
-  audio.src = `/api/preview?url=${encodeURIComponent(episode.enclosure_url)}`;
-  audio.load();
+  const { queue, queuePos } = state.audition;
+  const queuedPos = queue.indexOf(index);
+  if (queue.length > 1 && queuedPos >= 0) {
+    playEpisode(episode, queue, queuedPos);
+    return;
+  }
+  playEpisode(episode, [index], 0);
+}
+
+function startPlaylist(episodes) {
+  const list = episodes.filter(Boolean);
+  if (!list.length) return;
+  const queue = list.map((episode) => Number(episode.index));
+  playEpisode(list[0], queue, 0);
+}
+
+function moveInPlaylist(delta) {
+  const { queue, queuePos } = state.audition;
+  const targetPos = queuePos + delta;
+  if (queuePos < 0 || targetPos < 0 || targetPos >= queue.length) return;
+  const target = state.episodes.find((episode) => Number(episode.index) === queue[targetPos]);
+  if (target) playEpisode(target, queue, targetPos);
+}
+
+function handleAuditionEnded() {
+  const { queue, queuePos } = state.audition;
+  if (queue.length > 1 && queuePos >= 0 && queuePos < queue.length - 1) {
+    const next = state.episodes.find((episode) => Number(episode.index) === queue[queuePos + 1]);
+    if (next) {
+      playEpisode(next, queue, queuePos + 1);
+      return;
+    }
+  }
   updateAuditionButtons();
-  fetchAuditionLyrics(episode);
-  playAuditionAudio();
+  stopLyricLoop();
 }
 
 function handleAuditionToggle() {
@@ -507,26 +791,25 @@ function updateAuditionTime() {
   if (state.audition.index === null) return;
   const audio = elements.auditionAudio;
   const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
-  elements.auditionCurrent.textContent = formatTime(audio.currentTime);
-  elements.auditionDuration.textContent = formatTime(duration);
-  if (duration > 0) {
-    elements.auditionSeek.value = String(Math.min(100, (audio.currentTime / duration) * 100));
-  }
-}
-
-function handleAuditionSeek(event) {
-  const audio = elements.auditionAudio;
-  const duration = audio.duration;
-  if (!Number.isFinite(duration) || duration <= 0) return;
-  const target = duration * (Number(event.target.value) / 100);
-  audio.currentTime = target;
-  elements.auditionCurrent.textContent = formatTime(target);
-  updateAuditionLyric(true);
+  const fraction = duration > 0 ? Math.min(1, audio.currentTime / duration) : 0;
+  const activeCard = elements.resultsList.querySelector(
+    `.result-card[data-index="${state.audition.index}"]`
+  );
+  if (activeCard) updateWaveProgress(activeCard.querySelector(".waveform-bars"), fraction);
 }
 
 function handleAuditionError() {
   if (state.audition.index === null) return;
   const title = state.audition.episode?.title || "该音频";
+  const { queue, queuePos } = state.audition;
+  if (queue.length > 1 && queuePos >= 0 && queuePos < queue.length - 1) {
+    const next = state.episodes.find((episode) => Number(episode.index) === queue[queuePos + 1]);
+    if (next) {
+      showToast(`“${title}”暂时无法试听，已自动跳到下一首。`, 4600);
+      playEpisode(next, queue, queuePos + 1);
+      return;
+    }
+  }
   showToast(`“${title}”暂时无法试听，可能地址已过期或浏览器不支持该格式；可直接下载后用本地播放器查看。`, 5600);
   stopAudition();
 }
@@ -540,6 +823,11 @@ async function handleSearch(event) {
     elements.query.focus();
     return;
   }
+  const sources = getSelectedSources();
+  if (!sources.length) {
+    showToast("请至少选择一个检索音源。");
+    return;
+  }
   setSearching(true);
   stopAudition();
   setView("results");
@@ -547,6 +835,7 @@ async function handleSearch(event) {
   elements.resultsArea.hidden = true;
   elements.resultsLoading.hidden = false;
   elements.resultCount.textContent = "搜索中";
+  if (elements.sourceSummary) elements.sourceSummary.hidden = true;
   try {
     const payload = await apiFetch("/api/search", {
       method: "POST",
@@ -555,20 +844,22 @@ async function handleSearch(event) {
         artist: elements.artist.value.trim(),
         album: elements.album.value.trim(),
         aliases: elements.aliases.value.trim(),
+        sources,
+        jamendo_client_id: elements.jamendoClientId.value.trim(),
       }),
     });
     const episodes = Array.isArray(payload.episodes) ? payload.episodes : [];
-    const errors = Array.isArray(payload.errors) ? payload.errors : [];
+    const limited = Array.isArray(payload.errors) && payload.errors.length > 0;
     if (episodes.length === 0) {
-      const hint = errors.length
-        ? "部分公开来源暂时不可用，或目录中没有匹配条目。可以尝试简化曲名、填写别名或直接提供公开专辑 ID。"
-        : "没有找到匹配的公开音频。可以尝试简化曲名、填写曲目别名，或提供公开专辑 ID / RSS。";
+      const hint = limited
+        ? "当前环境下已全部列举，可尝试更换关键词或音源组合。"
+        : "所选音源没有找到匹配音频。可以尝试简化曲名、填写曲目别名，或更换音源组合。";
       setEmptyState("暂时没有找到匹配结果", hint);
-      if (errors.length) showToast(`来源提示：${errors[0].slice(0, 150)}`, 5200);
       return;
     }
-    renderResults(episodes);
-    if (errors.length) showToast(`已找到 ${episodes.length} 条；部分来源提示：${errors[0].slice(0, 130)}`, 5200);
+    renderResults(episodes, payload);
+    /* Only report the result count; never surface source names, URLs or errors. */
+    showToast(`已找到 ${episodes.length} 条结果`, 3000);
   } catch (error) {
     setEmptyState("搜索没有完成", "请确认本地服务仍在运行，或稍后再试。");
     elements.resultCount.textContent = "搜索失败";
@@ -681,9 +972,18 @@ async function downloadBatch(episodes) {
     showToast("当前批次还在下载，请稍候。");
     return;
   }
-  if (!episodes.length) {
+  const requested = episodes.filter(Boolean);
+  if (!requested.length) {
     showToast("请先选择要下载的音频。");
     return;
+  }
+  const downloads = requested.filter((episode) => episode.download_allowed !== false);
+  if (!downloads.length) {
+    showToast("所选音频未开放下载权限，仅支持在线试听。", 4600);
+    return;
+  }
+  if (downloads.length < requested.length) {
+    showToast(`已跳过 ${requested.length - downloads.length} 条仅支持试听的音频。`, 4200);
   }
   const bitrate = getBitrate();
   const outputDir = getOutputDir();
@@ -694,7 +994,7 @@ async function downloadBatch(episodes) {
   let completed = 0;
   let skipped = 0;
   let failed = 0;
-  for (const episode of episodes) {
+  for (const episode of downloads) {
     const queueItem = createQueueItem(episode, bitrate, outputDir);
     try {
       const response = await apiFetch("/api/download", {
@@ -839,7 +1139,7 @@ function handleResultChange(event) {
 }
 
 function handleResultClick(event) {
-  const auditionButton = event.target.closest(".audition-button");
+  const auditionButton = event.target.closest(".audition-button, .wave-button");
   if (auditionButton) {
     const index = Number(auditionButton.dataset.index);
     const episode = state.episodes.find((item) => Number(item.index) === index);
@@ -851,6 +1151,15 @@ function handleResultClick(event) {
   const index = Number(button.dataset.index);
   const episode = state.episodes.find((item) => Number(item.index) === index);
   if (episode) downloadBatch([episode]);
+}
+
+function handlePlaySelected() {
+  const ordered = state.episodes.filter((episode) => state.selected.has(Number(episode.index)));
+  if (!ordered.length) {
+    showToast("请先勾选要连播的曲目。");
+    return;
+  }
+  startPlaylist(ordered);
 }
 
 function updateBitrateLabels() {
@@ -871,8 +1180,36 @@ function bindEvents() {
     elements.query.focus();
   });
   elements.searchForm.addEventListener("submit", handleSearch);
+  elements.quickChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      elements.query.value = chip.dataset.query || chip.textContent.trim();
+      setProvider("rss");
+      if (typeof elements.searchForm.requestSubmit === "function") {
+        elements.searchForm.requestSubmit();
+      } else {
+        elements.searchForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+      }
+    });
+  });
   elements.providerTabs.forEach((tab) => {
     tab.addEventListener("click", () => setProvider(tab.dataset.provider));
+  });
+  elements.sourceInputs.forEach((input) => {
+    input.addEventListener("change", updateSourceUI);
+  });
+  elements.jamendoClientId.addEventListener("input", () => {
+    try {
+      const value = elements.jamendoClientId.value.trim();
+      if (value) localStorage.setItem(JAMENDO_STORAGE_KEY, value);
+      else localStorage.removeItem(JAMENDO_STORAGE_KEY);
+    } catch {
+      /* Ignore storage errors; the current input value is still sent with search. */
+    }
+    const jamendoInput = elements.sourceInputs.find((input) => input.value === "jamendo");
+    if (jamendoInput && elements.jamendoClientId.value.trim() && !jamendoInput.checked) {
+      jamendoInput.checked = true;
+    }
+    updateSourceUI();
   });
   elements.bitrateInputs.forEach((input) => {
     input.addEventListener("change", () => {
@@ -881,6 +1218,16 @@ function bindEvents() {
   });
   elements.resultsList.addEventListener("change", handleResultChange);
   elements.resultsList.addEventListener("click", handleResultClick);
+  elements.resultsList.addEventListener(
+    "error",
+    (event) => {
+      const target = event.target;
+      if (target instanceof HTMLImageElement && target.classList.contains("result-cover-img")) {
+        target.remove();
+      }
+    },
+    true
+  );
   elements.selectAll.addEventListener("change", () => {
     state.selected.clear();
     if (elements.selectAll.checked) {
@@ -892,6 +1239,7 @@ function bindEvents() {
     const chosen = state.episodes.filter((episode) => state.selected.has(Number(episode.index)));
     downloadBatch(chosen);
   });
+  elements.playSelectedBtn.addEventListener("click", handlePlaySelected);
   elements.officialQuery.addEventListener("input", updateOfficialView);
   elements.officialQuery.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -919,6 +1267,16 @@ function bindEvents() {
   });
   elements.auditionToggle.addEventListener("click", handleAuditionToggle);
   elements.auditionClose.addEventListener("click", stopAudition);
+  elements.auditionPrev.addEventListener("click", () => moveInPlaylist(-1));
+  elements.auditionNext.addEventListener("click", () => moveInPlaylist(1));
+  elements.auditionDownload.addEventListener("click", () => {
+    if (state.audition.episode) downloadBatch([state.audition.episode]);
+  });
+  elements.auditionMute.addEventListener("click", () => {
+    elements.auditionAudio.muted = !elements.auditionAudio.muted;
+    applyMuteState();
+  });
+  elements.auditionAudio.addEventListener("volumechange", applyMuteState);
   elements.auditionAudio.addEventListener("play", () => {
     updateAuditionButtons();
     startLyricLoop();
@@ -927,10 +1285,7 @@ function bindEvents() {
     updateAuditionButtons();
     stopLyricLoop();
   });
-  elements.auditionAudio.addEventListener("ended", () => {
-    updateAuditionButtons();
-    stopLyricLoop();
-  });
+  elements.auditionAudio.addEventListener("ended", handleAuditionEnded);
   elements.auditionAudio.addEventListener("loadedmetadata", () => {
     updateAuditionTime();
     updateAuditionLyric(true);
@@ -942,7 +1297,6 @@ function bindEvents() {
   });
   elements.auditionAudio.addEventListener("seeked", () => updateAuditionLyric(true));
   elements.auditionAudio.addEventListener("error", handleAuditionError);
-  elements.auditionSeek.addEventListener("input", handleAuditionSeek);
 }
 
 async function loadConfig() {
@@ -951,6 +1305,13 @@ async function loadConfig() {
     state.config = { ...state.config, ...config };
     if (config.version) elements.versionTag.textContent = `v${config.version}`;
     if (config.default_output) elements.outputDir.value = config.default_output;
+    if (config.jamendo_configured) {
+      const jamendoInput = elements.sourceInputs.find((input) => input.value === "jamendo");
+      if (jamendoInput && !jamendoInput.checked) jamendoInput.checked = true;
+      updateSourceUI();
+    } else {
+      updateSourceStatuses();
+    }
   } catch (error) {
     showToast("未读取到服务配置，仍可继续使用默认设置。");
   }
@@ -960,6 +1321,16 @@ async function init() {
   bindEvents();
   setView("search");
   setProvider("rss");
+  elements.sourceInputs.forEach((input) => {
+    input.checked = state.sources.has(input.value);
+  });
+  try {
+    const savedJamendoId = localStorage.getItem(JAMENDO_STORAGE_KEY);
+    if (savedJamendoId) elements.jamendoClientId.value = savedJamendoId;
+  } catch {
+    /* Ignore storage errors. */
+  }
+  updateSourceUI();
   updateBitrateLabels();
   updateSelectionUI();
   await loadConfig();

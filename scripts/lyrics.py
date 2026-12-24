@@ -19,7 +19,7 @@ import urllib.request
 from difflib import SequenceMatcher
 from typing import Any
 
-USER_AGENT = "PublicAudioDownloader/0.3.7 (local desktop lyrics lookup)"
+USER_AGENT = "PublicAudioDownloader/0.3.8 (local desktop lyrics lookup)"
 REQUEST_TIMEOUT = 2.8
 MAX_LYRIC_BYTES = 1_500_000
 CACHE_TTL_SECONDS = 6 * 60 * 60

@@ -5,11 +5,11 @@ description: 根据音乐、歌曲、戏曲或曲艺名称搜索公开播客，�
 
 # 公开播客音频搜索与下载
 
-使用本技能中的 `scripts/public_audio.py` 或本地 HTML 工作台搜索公开播客 RSS，确认版本后把音频下载为 MP3。完整音频只使用公开 RSS 的 `enclosure` 和公开播客目录，不解析受保护页面的临时音频地址。
+使用本技能中的 `scripts/music_sources.py`、`scripts/public_audio.py` 或本地 HTML 工作台搜索公开播客 RSS 与开放音乐 API（Jamendo、Audius、Internet Archive、SoundCloud），确认版本后试听并下载为 MP3。完整音频只使用公开 RSS 的 `enclosure` 与开放 API 明确返回且允许下载的地址，不解析受保护页面的临时音频地址。
 
 ## 入口选择
 
-- **HTML 交互工作台**：运行 `python scripts/web_app.py` 或 `python scripts/app_entry.py`，浏览器打开 `http://127.0.0.1:8765/`。界面只保留“01 检索与设置”和“02 结果与下载”两个全屏页面，采用现代简约质朴风格，适合人工选择版本、输出码率并查看下载进度。
+- **HTML 交互工作台**：运行 `python scripts/web_app.py` 或 `python scripts/app_entry.py`，浏览器打开 `http://127.0.0.1:8765/`。界面只保留“01 检索与设置”和“02 播放与下载”两个全屏页面，采用现代简约质朴风格，适合人工选择单个或多个音源、试听版本、设置输出码率并查看下载进度。
 - **命令行 / 自动化**：使用 `python scripts/public_audio.py search|download`，适合 Agent 批量调用。
 - **Windows EXE**：项目上一级 `release\PublicAudioDownloader.exe` 已内置 Python 与 FFmpeg。无参数双击会静默在后台启动 HTML 工作台，不弹出控制台窗口，重复双击会复用已运行服务；自动化命令行优先使用 `python scripts/app_entry.py` 或 `python scripts/public_audio.py`。
 
@@ -31,7 +31,13 @@ description: 根据音乐、歌曲、戏曲或曲艺名称搜索公开播客，�
    - 检索与输出设置在第一页完成；点击搜索后自动进入第二页查看结果、试听、下载队列。
    - 搜索结果操作区直接显示当前输出码率，切换档位时同步更新，不再展示原始页面外链；来源地址仍保留在下载清单中供追溯。
 
-3. **核对版本**：逐项查看标题、专辑、播客作者、简介和分集数。不要把播客作者或上传者当成演唱者；`--artist` 只做公开文本匹配。若用户指定演唱者而元数据无法确认，告知无法验证，不得把未标注版本写成该演唱者版本。对同名、节选、多个分集或仅 App 播放的结果保留真实状态。自动结果有多个明显不同版本且用户要求指定版本时，先请用户选编号。
+- HTML 检索页可单选或多选 5 个公开音源：公开播客 RSS、Jamendo、Audius、Internet Archive、SoundCloud。后端 `POST /api/search` 接收 `sources` 数组并并行检索，按 `rss → jamendo → audius → archive → soundcloud` 合并、重新编号；网页响应不暴露上游地址或错误详情，界面仅显示结果数量，部分来源受限时只提示“当前环境下已全部列举”。
+   - Jamendo 需要 `JAMENDO_CLIENT_ID` 环境变量或前端本地填写的 Client ID（仅保存在浏览器本地存储并由本地后端转发）；SoundCloud 需要 `SOUNDCLOUD_ACCESS_TOKEN` 或 `SOUNDCLOUD_CLIENT_ID` 环境变量。未配置凭证时该来源返回提示，不影响其他已选音源。
+   - 结果中的 `download_allowed=false` 条目（如 Audius 未开放下载、SoundCloud 未开启下载）只能试听，前后端都会拒绝下载；不要把普通流媒体流转存为 MP3。
+   - 结果卡片展示来源、序号、格式、大小/时长、可下载/仅试听、授权说明、日期与当前输出码率标签；顶部仅显示结果数量，返回检索按钮为主题色胶囊样式。
+   - `web/guard.js` 在页面层屏蔽右键菜单、F12、Ctrl+U、Ctrl+S 与常见开发者工具快捷键；这只是前端防护，不能替代桌面端 WebView 禁用开发者工具等更强隔离。
+
+3. **核对版本**：逐项查看标题、专辑、播客作者、来源类型、权利说明与分集数。不要把播客作者、上传者或 API 推广者当成演唱者；`--artist` 只做公开文本匹配。若用户指定演唱者而元数据无法确认，告知无法验证，不得把未标注版本写成该演唱者版本。对同名、节选、多个分集或仅试听的结果保留真实状态。自动结果有多个明显不同版本且用户要求指定版本时，先请用户试听或选编号。
 4. **下载所选版本**：
 
    ```text
@@ -55,10 +61,11 @@ description: 根据音乐、歌曲、戏曲或曲艺名称搜索公开播客，�
 
 ## HTML 工作台
 
-- 网页资源位于 `web/`，本地后端位于 `scripts/web_app.py`，统一入口为 `scripts/app_entry.py`。
+- 网页资源位于 `web/`，本地后端位于 `scripts/web_app.py`，API 音源适配器位于 `scripts/music_sources.py`，统一入口为 `scripts/app_entry.py`。
 - 服务仅绑定 `127.0.0.1`。默认端口 `8765`，被占用时自动选择空闲端口。
-- 接口：`GET /api/config`、`GET /api/preview?url=...`、`GET /api/job/<id>`、`POST /api/search`、`POST /api/download`。
-- 试听接口仅转发公开 HTTP(S) 音频并支持浏览器 Range 请求，不缓存、不落盘；浏览器不支持或来源失效时提示用户下载后本地播放。
+- 接口：`GET /api/config`、`GET /api/preview?url=...`、`GET /api/job/<id>`、`POST /api/search`（可选 `sources` 数组与 `jamendo_client_id`）、`POST /api/download`。
+- 试听接口仅转发公开 HTTP(S) 音频并支持浏览器 Range 请求，不缓存、不落盘；浏览器不支持或来源失效时提示用户下载后本地播放。SoundCloud 媒体请求仅在对应域名附带 OAuth 头。
+- 搜索结果卡片可加载 API 提供的 HTTPS 封面图；CSP `img-src` 允许 `https:`，页面不加载外部脚本或字体。
 - Windows 下 FFmpeg 转码与解码校验使用隐藏窗口选项（`CREATE_NO_WINDOW` + `SW_HIDE`），窗口版 EXE 下载过程中不会弹出控制台窗口。
 - 下载任务串行执行并轮询进度；不要同时发起多个浏览器标签页写入同一目录，以免同名文件竞争。
 - 页面不加载外部脚本或字体；网易云官方外链播放器仅通过 CSP 白名单嵌入 `https://music.163.com`。
