@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>声场 · 公开音频工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="声场首页">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M5 18.5c3.2-7.6 6.4-7.6 9.6 0s6.4 7.6 9.6 0 6.4-7.6 9.6 0" transform="translate(-3)" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="9" cy="10" r="2" fill="currentColor"/>
+        </svg>
+      </span>
+      <span class="brand-copy">
+        <strong>声场</strong>
+        <small>PUBLIC AUDIO WORKBENCH</small>
+      </span>
+    </a>
+
+    <nav class="view-nav" role="tablist" aria-label="工作区页面">
+      <button class="view-tab is-active" type="button" role="tab" aria-selected="true" data-view="search">01 检索与设置</button>
+      <button class="view-tab" type="button" role="tab" aria-selected="false" data-view="results">02 结果与下载</button>
+    </nav>
+
+    <div class="local-badge" title="服务只监听本机地址">
+      <span class="pulse-dot"></span>
+      <span class="local-text">本地后台运行</span>
+      <span class="version-tag" id="versionTag">v0.3.7</span>
+    </div>
+  </header>
+
+  <main class="app-shell">
+    <section id="searchView" class="app-view" aria-label="检索与设置">
+      <div class="view-inner search-layout">
+        <section class="panel source-panel">
+          <header class="panel-head">
+            <div>
+              <p class="kicker">01 / SEARCH</p>
+              <h1>检索公开音频</h1>
+            </div>
+            <p class="panel-note">公开 RSS 可完整下载<br>商业平台仅提供官方入口</p>
+          </header>
+
+          <div class="provider-tabs" role="tablist" aria-label="选择音源">
+            <button class="provider-tab is-active" type="button" role="tab" aria-selected="true" data-provider="rss">
+              <span class="tab-icon" aria-hidden="true">◉</span>
+              <span><strong>公开播客</strong><small>RSS 完整下载</small></span>
+            </button>
+            <button class="provider-tab" type="button" role="tab" aria-selected="false" data-provider="qq">
+              <span class="tab-icon" aria-hidden="true">♪</span>
+              <span><strong>QQ 音乐</strong><small>官方网页</small></span>
+            </button>
+            <button class="provider-tab" type="button" role="tab" aria-selected="false" data-provider="netease">
+              <span class="tab-icon" aria-hidden="true">≋</span>
+              <span><strong>网易云音乐</strong><small>官方试听</small></span>
+            </button>
+          </div>
+
+          <div id="rssPanel" class="provider-panel">
+            <form id="searchForm" autocomplete="off">
+              <div class="field">
+                <label for="query">曲名 / 剧名 <span class="required">必填</span></label>
+                <div class="input-with-icon">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
+                  <input id="query" name="query" type="search" maxlength="120" placeholder="例如：翠姐姐回娘家" required>
+                </div>
+              </div>
+              <div class="field-grid">
+                <div class="field">
+                  <label for="artist">演唱者 / 表演者</label>
+                  <input id="artist" name="artist" type="text" maxlength="80" placeholder="可留空">
+                </div>
+                <div class="field">
+                  <label for="album">公开专辑 ID</label>
+                  <input id="album" name="album" type="text" maxlength="300" placeholder="例如 12743057">
+                </div>
+              </div>
+              <div class="field">
+                <label for="aliases">曲目别名 <small>可选，用逗号分隔</small></label>
+                <input id="aliases" name="aliases" type="text" maxlength="300" placeholder="例如：闹稽山, 智擒章如安">
+              </div>
+              <div class="search-actions">
+                <button class="btn btn-primary btn-search" id="searchBtn" type="submit">
+                  <span>搜索公开音频</span>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+                </button>
+                <p class="form-hint">自动检索公开播客目录；中文戏曲专辑若未被收录，可填写公开专辑 ID。</p>
+              </div>
+            </form>
+          </div>
+
+          <div id="officialPanel" class="provider-panel official-panel" hidden>
+            <div class="official-notice">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.4c0 4.4 3 8.3 7.5 9.6 4.5-1.3 7.5-5.2 7.5-9.6V6L12 3Z"/><path d="M9.3 12.2 11 14l3.8-4"/></svg>
+              <div>
+                <strong>官方入口，不解析受保护音频</strong>
+                <p>QQ 音乐和网易云音乐仅提供官方网页搜索与官方外链试听。受版权、登录或会员权限限制的歌曲不能由此下载。</p>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="officialQuery">到官方站点搜索</label>
+              <input id="officialQuery" type="search" maxlength="120" placeholder="输入歌曲或歌手名称">
+            </div>
+            <a class="btn btn-dark btn-block" id="officialSearchLink" href="https://y.qq.com/" target="_blank" rel="noopener noreferrer">
+              <span>打开 QQ 音乐官方搜索</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+            </a>
+
+            <div class="divider"><span>粘贴官方分享链接</span></div>
+
+            <div id="qqLinkBlock">
+              <div class="field">
+                <label for="qqShareLink">QQ 音乐歌曲链接或 songmid</label>
+                <input id="qqShareLink" type="text" placeholder="https://y.qq.com/n/ryqq/songDetail/..." autocomplete="off">
+              </div>
+              <button class="btn btn-outline btn-block" id="qqOpenBtn" type="button">打开官方歌曲页</button>
+            </div>
+            <div id="neteaseLinkBlock" hidden>
+              <div class="field">
+                <label for="neteaseShareLink">网易云音乐歌曲链接或数字 ID</label>
+                <input id="neteaseShareLink" type="text" placeholder="https://music.163.com/#/song?id=..." autocomplete="off">
+              </div>
+              <button class="btn btn-outline btn-block" id="neteaseEmbedBtn" type="button">加载官方外链播放器</button>
+              <div class="embed-frame" id="neteaseEmbedWrap" hidden>
+                <iframe id="neteasePlayer" title="网易云音乐官方外链播放器" height="86" loading="lazy"></iframe>
+              </div>
+              <p class="micro-note">外链播放器由网易云音乐官方提供；VIP、版权受限或下架歌曲可能无法播放。</p>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel settings-panel">
+          <header class="panel-head">
+            <div>
+              <p class="kicker">OUTPUT</p>
+              <h2>输出与保存</h2>
+            </div>
+            <span class="bitrate-current" id="bitrateCurrent">128 kbps</span>
+          </header>
+
+          <div class="bitrate-block">
+            <div class="bitrate-heading">
+              <span class="field-label">输出码率</span>
+              <span class="bitrate-hint">统一转码为 MP3</span>
+            </div>
+            <div class="bitrate-grid" role="radiogroup" aria-label="输出码率">
+              <label class="rate-option">
+                <input type="radio" name="bitrate" value="96">
+                <span class="rate-card"><strong>96<small>kbps</small></strong><span>省空间</span><em>语音 · 长节目</em></span>
+              </label>
+              <label class="rate-option">
+                <input type="radio" name="bitrate" value="128" checked>
+                <span class="rate-card"><strong>128<small>kbps</small></strong><span>标准</span><em>日常收听</em></span>
+              </label>
+              <label class="rate-option">
+                <input type="radio" name="bitrate" value="192">
+                <span class="rate-card"><strong>192<small>kbps</small></strong><span>较佳</span><em>细节与体积平衡</em></span>
+              </label>
+              <label class="rate-option">
+                <input type="radio" name="bitrate" value="320">
+                <span class="rate-card"><strong>320<small>kbps</small></strong><span>高码率</span><em>本地留存</em></span>
+              </label>
+            </div>
+            <p class="micro-note">较高码率不会恢复源文件已丢失的细节，只表示输出文件码率更高。</p>
+          </div>
+
+          <div class="output-options">
+            <div class="field output-field">
+              <label for="outputDir">保存目录</label>
+              <input id="outputDir" type="text" spellcheck="false" placeholder="桌面\SX">
+            </div>
+            <label class="check-line" for="overwriteToggle">
+              <input id="overwriteToggle" type="checkbox">
+              <span class="check-box"></span>
+              <span>覆盖同名文件</span>
+            </label>
+          </div>
+
+          <div class="privacy-note">
+            <p><span class="note-dot"></span>本地运行 · 仅监听 127.0.0.1</p>
+            <p><span class="note-dot"></span>公开 RSS 可下载 · 商业平台仅官方试听</p>
+            <p class="copyright">音频版权归原权利人所有。</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="resultsView" class="app-view" hidden aria-label="结果与下载">
+      <div class="view-inner results-shell">
+        <div id="rssContent">
+          <header class="page-head">
+            <div>
+              <p class="kicker">02 / RESULTS</p>
+              <h2>检索结果</h2>
+            </div>
+            <div class="page-head-actions">
+              <span class="result-count" id="resultCount">等待搜索</span>
+              <button class="btn btn-ghost btn-compact" id="backToSearchBtn" type="button">返回检索</button>
+            </div>
+          </header>
+
+          <div class="results-columns">
+            <section class="panel results-panel">
+              <div class="results-toolbar">
+                <label class="check-line" for="selectAll">
+                  <input id="selectAll" type="checkbox">
+                  <span class="check-box"></span>
+                  <span>全选当前结果</span>
+                </label>
+                <div class="toolbar-right">
+                  <span class="toolbar-bitrate">当前输出 <strong data-bitrate-label>128 kbps</strong></span>
+                  <button class="btn btn-primary btn-compact" id="downloadSelectedBtn" type="button" disabled>
+                    下载所选 <span id="selectedCount">0</span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="resultsEmpty" class="empty-state">
+                <div class="empty-mark" aria-hidden="true">声</div>
+                <h3>尚无可下载结果</h3>
+                <p>先在“检索与设置”输入曲名，搜索公开播客目录；结果会列在这里，可试听后选择版本下载。</p>
+                <button class="btn btn-outline btn-compact" id="emptySearchBtn" type="button">去检索</button>
+              </div>
+
+              <div id="resultsLoading" class="loading-state" hidden>
+                <span class="spinner"></span>
+                <p>正在翻找公开播客资料…</p>
+              </div>
+
+              <div id="resultsArea" hidden>
+                <div id="resultsList" class="results-list"></div>
+              </div>
+            </section>
+
+            <aside id="queueSection" class="panel queue-panel">
+              <header class="queue-heading">
+                <div>
+                  <p class="kicker">QUEUE</p>
+                  <h3>下载队列</h3>
+                </div>
+                <span id="queueSummary">0 个任务</span>
+              </header>
+              <div id="queueList" class="queue-list"></div>
+            </aside>
+          </div>
+        </div>
+
+        <div id="officialContent" class="official-content" hidden>
+          <header class="page-head">
+            <div>
+              <p class="kicker">OFFICIAL LISTENING</p>
+              <h2 id="officialTitle">QQ 音乐 · 官方网页</h2>
+            </div>
+            <span class="result-count">仅官方试听</span>
+          </header>
+
+          <div class="official-stage">
+            <div class="official-copy">
+              <p class="eyebrow">LISTEN ON THE OFFICIAL PLATFORM</p>
+              <h3 id="officialHeadline">在 QQ 音乐官方页面收听</h3>
+              <p id="officialDescription">在“01 检索与设置”中使用官方搜索进入 QQ 音乐网页版，或粘贴已复制的歌曲分享链接。登录、会员与播放权限由平台管理。</p>
+              <a class="text-link" id="officialStageLink" href="https://y.qq.com/" target="_blank" rel="noopener noreferrer">前往 QQ 音乐官网 ↗</a>
+            </div>
+            <div class="official-mark" id="officialVinylText" aria-hidden="true">QQ</div>
+          </div>
+
+          <div class="boundary-grid">
+            <article>
+              <span class="boundary-no">01</span>
+              <h4>不解析播放地址</h4>
+              <p>不抓取网页中的临时媒体流，不绕过登录、会员、付费或 DRM 限制。</p>
+            </article>
+            <article>
+              <span class="boundary-no">02</span>
+              <h4>官方试听入口</h4>
+              <p>仅跳转到官方搜索页，或加载平台公开提供的官方外链播放器。</p>
+            </article>
+            <article>
+              <span class="boundary-no">03</span>
+              <h4>需要离线保存？</h4>
+              <p>请使用平台官方下载功能，或切回“公开播客 RSS”检索可公开获取的音频。</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <section id="auditionBar" class="audition-bar" aria-label="试听播放器" hidden>
+    <button class="audition-play-btn" id="auditionToggle" type="button" aria-label="播放试听">
+      <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5L8 5.5Z"/></svg>
+      <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+    </button>
+    <div class="audition-info">
+      <span class="audition-kicker">试听</span>
+      <div class="audition-copy">
+        <strong id="auditionTitle">选择一条结果开始试听</strong>
+        <small id="auditionMeta">仅试听公开 RSS 音频来源</small>
+        <p class="audition-lyric" id="auditionLyric" data-state="idle" title="在线同步歌词">
+          <span class="lyric-badge" aria-hidden="true">词</span>
+          <span class="audition-lyric-text" id="auditionLyricText">开始试听后显示同步歌词</span>
+        </p>
+      </div>
+    </div>
+    <div class="audition-timeline">
+      <span id="auditionCurrent">00:00</span>
+      <input id="auditionSeek" type="range" min="0" max="100" value="0" step="0.1" aria-label="试听播放进度">
+      <span id="auditionDuration">00:00</span>
+    </div>
+    <button class="audition-close" id="auditionClose" type="button" aria-label="关闭试听">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+    <audio id="auditionAudio" preload="metadata"></audio>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
