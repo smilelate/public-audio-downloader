@@ -1,0 +1,2 @@
+# FFmpeg 通过 Python 包提供；也可以改用系统 FFmpeg 并删除此依赖。
+imageio-ffmpeg>=0.5

@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+.build-venv/
+build/
+dist/
+*.egg-info/
+downloads/
+download_manifest.json
+*.part
+*.part.mp3
