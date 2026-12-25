@@ -278,9 +278,6 @@ public-audio-downloader/
 ├── assets/
 │   ├── app_icon.ico
 │   └── app_icon.png
-├── docs/
-│   ├── 技术交底书.html
-│   └── 特点说明.html
 ├── scripts/
 │   ├── public_audio.py
 │   ├── music_sources.py
