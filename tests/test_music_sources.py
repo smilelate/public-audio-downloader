@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import unittest
@@ -9,10 +10,14 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import music_sources  # noqa: E402
+from kuwo_crypto import decrypt_query, encrypt_query  # noqa: E402
 from public_audio import AudioDownloaderError  # noqa: E402
 
 
 class MusicSourcesTests(unittest.TestCase):
+    def setUp(self):
+        music_sources._NETDISK_LINK_CACHE.clear()
+        music_sources._YUETING_LINK_CACHE.clear()
     def test_jamendo_maps_fields_and_download_permission(self):
         payload = {
             "headers": {"status": "success"},
@@ -225,6 +230,170 @@ class MusicSourcesTests(unittest.TestCase):
         self.assertEqual(len(episodes), 1)
         self.assertIn("client_id=cid-demo", episodes[0].enclosure_url)
         self.assertIn("client_id=cid-demo", episodes[0].download_url)
+
+    def test_netdisk_search_filters_quark_baidu_and_attaches_links(self):
+        search_payload = {
+            "data": [
+                {
+                    "id": "quark001",
+                    "type": "quark",
+                    "title": "晴天 - 夸克资源",
+                    "cat": "音乐",
+                    "createdAt": "2026-12-20T10:00:00.000Z",
+                },
+                {
+                    "id": "xunlei01",
+                    "type": "xunlei",
+                    "title": "晴天 - 迅雷资源",
+                    "cat": "音乐",
+                },
+                {
+                    "id": "baidu001",
+                    "type": "baidu",
+                    "title": "晴天 - 百度资源",
+                    "cat": "音乐",
+                    "createdAt": "2026-12-19T10:00:00.000Z",
+                },
+            ]
+        }
+        links = {
+            "quark001": "https://pan.quark.cn/s/31f2f74d1603",
+            "baidu001": "https://pan.baidu.com/s/1demo?pwd=6666",
+        }
+
+        def fake_json(url, headers=None, timeout=20, data=None, method=None):
+            if "/api/source/search" in url:
+                return search_payload
+            if "/api/source/geturl" in url:
+                resource_id = json.loads(data.decode("utf-8"))["id"]
+                return {"url": links[resource_id]}
+            raise AssertionError(url)
+
+        with mock.patch.object(music_sources, "_http_json", side_effect=fake_json) as request:
+            episodes = music_sources.search_netdisk("晴天", limit=8)
+        self.assertEqual(len(episodes), 2)
+        first, second = episodes
+        self.assertEqual(first.source, "netdisk")
+        self.assertEqual(first.pan_type, "quark")
+        self.assertEqual(first.pan_url, links["quark001"])
+        self.assertEqual(first.enclosure_url, "")
+        self.assertFalse(first.download_allowed)
+        self.assertEqual(first.page_url, "")
+        self.assertEqual(first.category, "音乐")
+        self.assertEqual(second.pan_type, "baidu")
+        self.assertEqual(second.pan_url, links["baidu001"])
+        self.assertEqual(request.call_args.kwargs["method"], "POST")
+
+    def test_netdisk_fetch_url_rejects_unexpected_host(self):
+        with mock.patch.object(
+            music_sources,
+            "_http_json",
+            return_value={"url": "https://example.com/not-a-pan-link"},
+        ):
+            with self.assertRaises(AudioDownloaderError):
+                music_sources.fetch_netdisk_url("quark001")
+
+    def test_yueting_search_attaches_mp3_link_and_credits(self):
+        search_text = (
+            "{'abslist':[{'MUSICRID':'MUSIC_123456','SONGNAME':'晴天',"
+            "'ARTIST':'测试歌手','ALBUM':'测试专辑','DURATION':'200'}]}"
+        )
+
+        def fake_json(url, headers=None, timeout=20, data=None, method=None):
+            if "music/musicInfo" in url:
+                return {
+                    "code": 200,
+                    "data": {
+                        "name": "晴天",
+                        "artist": "测试歌手",
+                        "album": "测试专辑",
+                        "duration": 200,
+                        "pic": "https://img.example.com/cover.jpg",
+                    },
+                }
+            if "api/ajax.php" in url:
+                return {"status": "ok", "data": {"url": "https://kw-bj.kuwo.cn/song.mp3"}}
+            raise AssertionError(url)
+
+        with mock.patch.object(music_sources, "_http_text", return_value=search_text) as text_request, mock.patch.object(
+            music_sources, "_http_json", side_effect=fake_json
+        ):
+            episodes = music_sources.search_yueting("晴天", limit=8)
+        self.assertEqual(len(episodes), 1)
+        episode = episodes[0]
+        self.assertEqual(episode.source, "yueting")
+        self.assertEqual(episode.title, "晴天")
+        self.assertEqual(episode.author, "测试歌手")
+        self.assertEqual(episode.podcast, "测试专辑")
+        self.assertEqual(episode.duration, 200)
+        self.assertEqual(episode.enclosure_url, "https://kw-bj.kuwo.cn/song.mp3")
+        self.assertEqual(episode.download_url, episode.enclosure_url)
+        self.assertTrue(episode.download_allowed)
+        self.assertEqual(episode.cover_url, "https://img.example.com/cover.jpg")
+        self.assertEqual(episode.page_url, "")
+        self.assertIn("search.kuwo.cn/r.s", text_request.call_args.args[0])
+
+    def test_yueting_retries_when_parser_returns_trial_clip(self):
+        search_text = (
+            "{'abslist':[{'MUSICRID':'MUSIC_987654','SONGNAME':'晴天',"
+            "'ARTIST':'测试歌手','ALBUM':'测试专辑','DURATION':'200'}]}"
+        )
+        parse_urls = [
+            "https://kw-bj.kuwo.cn/lx/resource/n3/11/77/preview.mp3?bitrate$1&format$mp3",
+            "https://kw-er.kuwo.cn/resource/30106/trackmedia/full.mp3?bitrate$128&format$mp3",
+        ]
+
+        parser_calls = []
+
+        def fake_json(url, headers=None, timeout=20, data=None, method=None):
+            if "music/musicInfo" in url:
+                return {"data": {"name": "晴天", "artist": "测试歌手", "album": "测试专辑", "duration": 200}}
+            if "api/ajax.php" in url:
+                parser_calls.append(url)
+                return {"status": "ok", "data": {"url": parse_urls[min(len(parser_calls) - 1, len(parse_urls) - 1)]}}
+            raise AssertionError(url)
+
+        with mock.patch.object(music_sources, "_http_text", return_value=search_text), mock.patch.object(
+            music_sources, "_http_json", side_effect=fake_json
+        ):
+            episodes = music_sources.search_yueting("晴天", limit=8)
+        self.assertEqual(len(episodes), 1)
+        self.assertEqual(len(parser_calls), 2)
+        self.assertEqual(
+            episodes[0].enclosure_url,
+            "https://kw-er.kuwo.cn/resource/30106/trackmedia/full.mp3?bitrate$128&format$mp3",
+        )
+
+    def test_yueting_skips_unavailable_tracks(self):
+        search_text = (
+            "{'abslist':[{'MUSICRID':'MUSIC_654321','SONGNAME':'晴天',"
+            "'ARTIST':'测试歌手','ALBUM':'测试专辑','DURATION':'200'}]}"
+        )
+
+        def fake_json(url, headers=None, timeout=20, data=None, method=None):
+            if "music/musicInfo" in url:
+                return {
+                    "data": {
+                        "name": "晴天",
+                        "artist": "测试歌手",
+                        "album": "测试专辑",
+                        "duration": 200,
+                    }
+                }
+            if "api/ajax.php" in url:
+                return {"status": "ok", "data": {"url": "", "error": True}}
+            raise AssertionError(url)
+
+        with mock.patch.object(music_sources, "_http_text", return_value=search_text), mock.patch.object(
+            music_sources, "_http_json", side_effect=fake_json
+        ):
+            episodes = music_sources.search_yueting("晴天", limit=8)
+        self.assertEqual(episodes, [])
+
+    def test_kuwo_token_encoder_matches_public_vector(self):
+        token = encrypt_query("hello")
+        self.assertEqual(token, "VTksDJ7n+wQ=")
+        self.assertEqual(decrypt_query(token), "hello")
 
     def test_dispatch_unknown_source(self):
         with self.assertRaises(AudioDownloaderError):

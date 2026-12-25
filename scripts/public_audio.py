@@ -58,6 +58,10 @@ class Episode:
     download_url: str = ""
     download_allowed: bool = True
     duration: int = 0
+    pan_type: str = ""
+    pan_url: str = ""
+    pan_id: str = ""
+    category: str = ""
 
     def public_dict(self) -> dict:
         data = asdict(self)

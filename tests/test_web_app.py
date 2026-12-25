@@ -67,7 +67,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         config = json.loads(body.decode("utf-8"))
         self.assertEqual(config["bitrates"], [96, 128, 192, 320])
-        self.assertEqual(config["version"], "0.3.8")
+        self.assertEqual(config["version"], "0.4.0")
         status, headers, page = self.get("/")
         self.assertEqual(status, 200)
         self.assertIn("天天下载", page.decode("utf-8"))
@@ -259,12 +259,24 @@ class WebAppTests(unittest.TestCase):
         status, _, body = self.get("/api/config")
         self.assertEqual(status, 200)
         config = json.loads(body.decode("utf-8"))
-        self.assertEqual(config["search_sources"], ["rss", "jamendo", "audius", "archive", "soundcloud"])
+        self.assertEqual(
+            config["search_sources"],
+            ["rss", "jamendo", "audius", "archive", "soundcloud", "netdisk", "yueting"],
+        )
         self.assertIn("jamendo_configured", config)
         self.assertIn("soundcloud_configured", config)
         status, _, page = self.get("/")
         html = page.decode("utf-8")
-        for token in ("sourcePicker", "jamendoClientId", "data-source-status", "sourceSummary", "Internet Archive", "SoundCloud"):
+        for token in (
+            "sourcePicker",
+            "jamendoClientId",
+            "data-source-status",
+            "sourceSummary",
+            "Internet Archive",
+            "SoundCloud",
+            "网盘资源",
+            "悦听音源",
+        ):
             self.assertIn(token, html)
         status, _, script_body = self.get("/app.js")
         script = script_body.decode("utf-8")
@@ -272,6 +284,9 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("jamendo_client_id", script)
         self.assertIn("download_allowed", script)
         self.assertIn("renderSourceSummary", script)
+        self.assertIn("renderNetdiskRow", script)
+        self.assertIn("fetchNetdiskLink", script)
+        self.assertIn("/api/netdisk/link", script)
         self.assertIn("当前环境下已全部列举", script)
         self.assertIn('class="btn btn-primary btn-compact back-to-search"', html)
         self.assertNotIn("audition-timeline", html)
@@ -283,6 +298,29 @@ class WebAppTests(unittest.TestCase):
         guard = guard_body.decode("utf-8")
         self.assertIn("contextmenu", guard)
         self.assertIn("f12", guard)
+
+    def test_netdisk_link_endpoint_returns_only_resolved_url(self):
+        with mock.patch.object(
+            web_app,
+            "fetch_netdisk_url",
+            return_value="https://pan.quark.cn/s/31f2f74d1603",
+        ) as lookup:
+            status, payload = self.post("/api/netdisk/link", {"id": "ztewt9bmgtagppdkv3pxvjgv"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["url"], "https://pan.quark.cn/s/31f2f74d1603")
+        lookup.assert_called_once_with("ztewt9bmgtagppdkv3pxvjgv")
+
+    def test_netdisk_link_endpoint_hides_upstream_errors(self):
+        with mock.patch.object(
+            web_app,
+            "fetch_netdisk_url",
+            side_effect=public_audio.AudioDownloaderError("接口返回 HTTP 429：https://so.liumingye.cn/detail"),
+        ):
+            status, payload = self.post("/api/netdisk/link", {"id": "ztewt9bmgtagppdkv3pxvjgv"})
+        self.assertEqual(status, 400)
+        self.assertIn("暂未获取到网盘链接", payload["error"])
+        self.assertNotIn("liumingye", json.dumps(payload, ensure_ascii=False))
+        self.assertNotIn("http", json.dumps(payload, ensure_ascii=False))
 
     def test_preview_streams_public_audio_with_range(self):
         class FakeResponse:

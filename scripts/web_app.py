@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from lyrics import find_synced_lyrics
-from music_sources import SOURCE_LABELS, search_music_source, soundcloud_configured
+from music_sources import SOURCE_LABELS, fetch_netdisk_url, search_music_source, soundcloud_configured
 from public_audio import (
     AudioDownloaderError,
     Episode,
@@ -30,9 +30,9 @@ from public_audio import (
     request_headers_for,
 )
 
-APP_VERSION = "0.3.8"
+APP_VERSION = "0.4.0"
 ALLOWED_BITRATES = (96, 128, 192, 320)
-SEARCH_SOURCES = ("rss", "jamendo", "audius", "archive", "soundcloud")
+SEARCH_SOURCES = ("rss", "jamendo", "audius", "archive", "soundcloud", "netdisk", "yueting")
 MAX_REQUEST_BYTES = 1_000_000
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
@@ -368,6 +368,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.handle_search(payload)
             elif path == "/api/download":
                 self.handle_download(payload)
+            elif path == "/api/netdisk/link":
+                self.handle_netdisk_link(payload)
             else:
                 self.send_json({"error": "接口不存在。"}, 404)
         except AudioDownloaderError as exc:
@@ -467,6 +469,16 @@ class AppHandler(BaseHTTPRequestHandler):
                 "errors": public_errors,
             }
         )
+
+    def handle_netdisk_link(self, payload: dict) -> None:
+        resource_id = str(payload.get("id", "")).strip()
+        if not resource_id:
+            raise AudioDownloaderError("缺少网盘资源标识。")
+        try:
+            url = fetch_netdisk_url(resource_id)
+        except AudioDownloaderError as exc:
+            raise AudioDownloaderError("当前环境下暂未获取到网盘链接，请稍后重试。") from exc
+        self.send_json({"url": url})
 
     def handle_download(self, payload: dict) -> None:
         episode = episode_from_payload(payload.get("episode"))

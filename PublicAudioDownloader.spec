@@ -31,6 +31,7 @@ exe = EXE(
     a.datas,
     [],
     name="PublicAudioDownloader",
+    icon="assets/app_icon.ico",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

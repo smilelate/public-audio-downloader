@@ -28,7 +28,7 @@
     <div class="local-badge" title="服务只监听本机地址">
       <span class="pulse-dot"></span>
       <span class="local-text">本地后台运行</span>
-      <span class="version-tag" id="versionTag">v0.3.8</span>
+      <span class="version-tag" id="versionTag">v0.4.0</span>
     </div>
   </header>
 
@@ -39,10 +39,10 @@
           <div>
             <p class="kicker">SEARCH &amp; OUTPUT</p>
             <h2>检索与设置</h2>
-            <p class="page-sub">多选公开播客 RSS 与开放音乐 API，在线试听、多选连播，并按需转码为 MP3 保存到本地。</p>
+            <p class="page-sub">多选公开播客 RSS、开放音乐 API 与特色音源，在线试听、多选连播，查看可下载状态与夸克或百度网盘资源并保存到本地。</p>
           </div>
           <div class="page-head-actions">
-            <span class="result-count">5 个公开音源可选</span>
+            <span class="result-count">7 个音源可选</span>
           </div>
         </header>
 
@@ -101,13 +101,23 @@
                     <span class="check-box"></span>
                     <span class="source-copy"><span class="source-title">SoundCloud</span><small data-source-status="soundcloud">需 OAuth</small></span>
                   </label>
+                  <label class="source-chip is-active">
+                    <input type="checkbox" name="source" value="netdisk" checked>
+                    <span class="check-box"></span>
+                    <span class="source-copy"><span class="source-title">网盘资源</span><small data-source-status="netdisk">夸克 · 百度</small></span>
+                  </label>
+                  <label class="source-chip is-active">
+                    <input type="checkbox" name="source" value="yueting" checked>
+                    <span class="check-box"></span>
+                    <span class="source-copy"><span class="source-title">悦听音源</span><small data-source-status="yueting">MP3 直链</small></span>
+                  </label>
                 </div>
                 <div class="source-config" id="jamendoConfig" hidden>
                   <label for="jamendoClientId">Jamendo Client ID</label>
                   <input id="jamendoClientId" type="text" maxlength="120" spellcheck="false" placeholder="粘贴免费申请的 Client ID（只保存在本机浏览器）">
                   <small>Client ID 只保存在本机浏览器，由本地后端转发请求，不写入公开前端代码。</small>
                 </div>
-                <p class="source-note">Jamendo 需免费 Client ID；SoundCloud 需在启动前配置 <code>SOUNDCLOUD_ACCESS_TOKEN</code> 或 <code>SOUNDCLOUD_CLIENT_ID</code>。未开放下载的曲目仅支持试听。</p>
+                <p class="source-note">Jamendo 需免费 Client ID；SoundCloud 需在启动前配置 <code>SOUNDCLOUD_ACCESS_TOKEN</code> 或 <code>SOUNDCLOUD_CLIENT_ID</code>。未开放下载的曲目仅支持试听；网盘资源展示夸克 / 百度网盘分享资源（约 30 分钟有效）；悦听音源在列表中显示“可在线试听”，可直接试听或下载。</p>
               </div>
 
               <form id="searchForm" autocomplete="off">
@@ -115,7 +125,7 @@
                   <svg class="search-pill-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>
                   <input id="query" name="query" type="search" maxlength="120" placeholder="搜索曲名、剧名或戏曲名称，例如：翠姐姐回娘家" aria-label="曲名 / 剧名" required>
                   <button class="btn btn-primary btn-search" id="searchBtn" type="submit">
-                    <span>搜索公开音频</span>
+                    <span>搜索音源</span>
                   </button>
                 </div>
 
@@ -287,8 +297,8 @@
 
             <div class="results-columns-head" aria-hidden="true">
               <span></span>
-              <span>音频 / 表演者</span>
-              <span>波形预览</span>
+              <span>音频 / 资源</span>
+              <span>波形 / 状态</span>
               <span>大小 / 码率</span>
               <span>专辑与标签</span>
               <span></span>

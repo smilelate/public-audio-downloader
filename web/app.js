@@ -1,7 +1,11 @@
-const KNOWN_SOURCES = ["rss", "jamendo", "audius", "archive", "soundcloud"];
-const DEFAULT_SOURCES = ["rss", "audius", "archive"];
-const SOURCES_STORAGE_KEY = "sx_sources_v1";
+const KNOWN_SOURCES = ["rss", "jamendo", "audius", "archive", "soundcloud", "netdisk", "yueting"];
+const DEFAULT_SOURCES = ["rss", "audius", "archive", "netdisk", "yueting"];
+const SOURCES_STORAGE_KEY = "sx_sources_v3";
 const JAMENDO_STORAGE_KEY = "sx_jamendo_client_id";
+const NETDISK_PROVIDERS = {
+  quark: { label: "夸克网盘", short: "夸克", glyph: "夸" },
+  baidu: { label: "百度网盘", short: "百度", glyph: "百" },
+};
 
 function loadSavedSources() {
   try {
@@ -19,7 +23,7 @@ function loadSavedSources() {
 
 const state = {
   config: {
-    version: "0.3.8",
+    version: "0.4.0",
     default_output: "",
     bitrates: [96, 128, 192, 320],
     search_sources: KNOWN_SOURCES,
@@ -34,6 +38,7 @@ const state = {
   isSearching: false,
   isDownloading: false,
   jobs: [],
+  netdiskPending: new Set(),
   toastTimer: null,
   audition: {
     index: null,
@@ -307,7 +312,7 @@ function setView(view) {
 function setSearching(searching) {
   state.isSearching = searching;
   elements.searchBtn.disabled = searching;
-  elements.searchBtn.querySelector("span").textContent = searching ? "正在搜索…" : "搜索公开音频";
+  elements.searchBtn.querySelector("span").textContent = searching ? "正在搜索…" : "搜索音源";
 }
 
 function setEmptyState(title, description) {
@@ -351,6 +356,8 @@ function updateSourceStatuses() {
     audius: "公开 API",
     archive: "开放音频",
     soundcloud: config.soundcloud_configured ? "已配置凭证" : "需 OAuth",
+    netdisk: "夸克 · 百度",
+    yueting: "MP3 直链",
   };
   KNOWN_SOURCES.forEach((source) => {
     const node = document.querySelector(`[data-source-status="${source}"]`);
@@ -396,6 +403,86 @@ function licenseTagFor(license) {
   return `<span class="tag tag-outline" title="${escapeHtml(text)}">${label}</span>`;
 }
 
+function isNetdiskEpisode(episode) {
+  return episode?.source === "netdisk";
+}
+
+function isYuetingEpisode(episode) {
+  return episode?.source === "yueting";
+}
+
+function netdiskProvider(episode) {
+  const key = String(episode?.pan_type || "").toLowerCase();
+  return NETDISK_PROVIDERS[key] || { label: "网盘资源", short: "网盘", glyph: "盘" };
+}
+
+async function copyText(value) {
+  const text = String(value || "");
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* Fall through to the legacy copy path. */
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function renderNetdiskRow(episode) {
+  const index = Number(episode.index);
+  const provider = netdiskProvider(episode);
+  const rawPan = String(episode.pan_type || "").toLowerCase();
+  const panType = ["quark", "baidu"].includes(rawPan) ? rawPan : "other";
+  const panUrl = String(episode.pan_url || "").trim();
+  const category = episode.category || episode.podcast || "网盘资源";
+  const date = formatDate(episode.pub_date);
+  const linkHtml = panUrl
+    ? `<a class="inline-link link-status link-status-download netdisk-link" href="${escapeHtml(panUrl)}" target="_blank" rel="noopener noreferrer" title="打开网盘资源">可下载</a>`
+    : '<button class="inline-fetch" type="button" data-index="' + index + '">获取链接</button>';
+  const actionHtml = panUrl
+    ? `<a class="icon-action netdisk-open" href="${escapeHtml(panUrl)}" target="_blank" rel="noopener noreferrer" title="打开网盘链接" aria-label="打开网盘链接"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg></a>
+       <button class="icon-action netdisk-copy" type="button" data-url="${escapeHtml(panUrl)}" title="复制网盘链接" aria-label="复制网盘链接"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="10" height="11" rx="2"/><path d="M6 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v1"/></svg></button>`
+    : `<button class="icon-action netdisk-fetch" type="button" data-index="${index}" title="获取网盘链接" aria-label="获取网盘链接"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button>`;
+  return `
+    <article class="result-card result-netdisk" data-index="${index}" data-source="netdisk" data-pan="${panType}">
+      <span class="netdisk-mark" aria-hidden="true">盘</span>
+      <div class="result-cover netdisk-cover netdisk-cover-${panType}" aria-hidden="true">${escapeHtml(provider.glyph)}</div>
+      <div class="result-body">
+        <h3 title="${escapeHtml(episode.title)}">${escapeHtml(episode.title)}</h3>
+      </div>
+      <div class="result-link-cell">${linkHtml}</div>
+      <div class="result-meta-col">
+        <span class="netdisk-provider netdisk-provider-${panType}">${escapeHtml(provider.label)}</span>
+        <span class="result-bitrate">分享链接</span>
+      </div>
+      <div class="result-tags-col">
+        <span class="result-category" title="${escapeHtml(category)}">${escapeHtml(category)}</span>
+        <div class="result-tags">
+          <span class="tag tag-source source-netdisk">网盘资源</span>
+          <span class="tag">${panUrl ? "已附链接" : "待获取链接"}</span>
+          <span class="tag">约30分钟有效</span>
+          ${date ? `<span class="tag">${escapeHtml(date)}</span>` : ""}
+        </div>
+      </div>
+      <div class="result-actions">${actionHtml}</div>
+    </article>
+  `;
+}
+
 function renderResults(episodes, meta = {}) {
   stopAudition();
   state.episodes = episodes;
@@ -404,6 +491,7 @@ function renderResults(episodes, meta = {}) {
   elements.selectAll.indeterminate = false;
   elements.resultsList.innerHTML = episodes
     .map((episode) => {
+      if (isNetdiskEpisode(episode)) return renderNetdiskRow(episode);
       const index = Number(episode.index);
       const source = KNOWN_SOURCES.includes(episode.source) ? episode.source : "rss";
       const sourceLabel = episode.source_label || (source === "rss" ? "公开 RSS" : source);
@@ -424,6 +512,7 @@ function renderResults(episodes, meta = {}) {
         `<span class="tag tag-source source-${source}">${escapeHtml(sourceLabel)}</span>`,
         `<span class="tag">${escapeHtml(indexLabel)}</span>`,
         sourceType ? `<span class="tag">${escapeHtml(sourceType)}</span>` : "",
+        source === "yueting" ? '<span class="tag tag-outline">MP3 直链</span>' : "",
         size ? `<span class="tag">源文件 ${escapeHtml(size)}</span>` : "",
         duration && !size ? `<span class="tag">时长 ${escapeHtml(duration)}</span>` : "",
         downloadable
@@ -438,6 +527,7 @@ function renderResults(episodes, meta = {}) {
         sourceLabel,
         indexLabel,
         sourceType,
+        source === "yueting" ? "MP3 直链" : "",
         size ? `源文件 ${size}` : "",
         duration && !size ? `时长 ${duration}` : "",
         downloadable ? "可下载" : "仅试听",
@@ -450,8 +540,13 @@ function renderResults(episodes, meta = {}) {
       const coverImage = episode.cover_url
         ? `<img class="result-cover-img" src="${escapeHtml(episode.cover_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
         : "";
+      const linker = isYuetingEpisode(episode) && episode.enclosure_url
+        ? `<div class="result-link-cell"><button class="inline-link link-status link-status-listen audio-status-btn" type="button" data-index="${index}" title="点击在线试听">可在线试听</button></div>`
+        : `<button class="result-wave-btn wave-button" type="button" data-index="${index}" aria-label="试听 ${escapeHtml(episode.title)}" title="点击试听 / 暂停">
+            <span class="waveform-bars" data-wave-index="${index}">${buildWaveform(seed)}</span>
+          </button>`;
       return `
-        <article class="result-card" data-index="${index}" data-source="${source}">
+        <article class="result-card${isYuetingEpisode(episode) && episode.enclosure_url ? " has-link" : ""}" data-index="${index}" data-source="${source}">
           <label class="check-line result-check" aria-label="选择 ${escapeHtml(episode.title)}">
             <input class="result-checkbox" type="checkbox" data-index="${index}">
             <span class="check-box"></span>
@@ -461,9 +556,7 @@ function renderResults(episodes, meta = {}) {
             <h3 title="${escapeHtml(episode.title)}">${escapeHtml(episode.title)}</h3>
             <p class="result-author" title="${escapeHtml(author)}">${escapeHtml(author)}</p>
           </div>
-          <button class="result-wave-btn wave-button" type="button" data-index="${index}" aria-label="试听 ${escapeHtml(episode.title)}" title="点击试听 / 暂停">
-            <span class="waveform-bars" data-wave-index="${index}">${buildWaveform(seed)}</span>
-          </button>
+          ${linker}
           <div class="result-meta-col">
             <span class="result-size">${escapeHtml(sizeDisplay)}</span>
             <span class="result-bitrate" data-bitrate-label title="当前输出码率">${getBitrate()} kbps</span>
@@ -494,15 +587,16 @@ function renderResults(episodes, meta = {}) {
 }
 
 function updateSelectionUI() {
+  const playable = state.episodes.filter((episode) => !isNetdiskEpisode(episode));
   elements.selectedCount.textContent = String(state.selected.size);
   elements.playSelectedCount.textContent = String(state.selected.size);
   elements.playSelectedBtn.disabled = state.selected.size === 0;
   elements.downloadSelectedBtn.disabled = state.isDownloading || state.selected.size === 0;
   elements.selectAll.checked =
-    state.episodes.length > 0 && state.selected.size === state.episodes.length;
+    playable.length > 0 && state.selected.size === playable.length;
   elements.selectAll.indeterminate =
-    state.selected.size > 0 && state.selected.size < state.episodes.length;
-  elements.resultsList.querySelectorAll(".result-card").forEach((card) => {
+    state.selected.size > 0 && state.selected.size < playable.length;
+  elements.resultsList.querySelectorAll(".result-card:not(.result-netdisk)").forEach((card) => {
     const index = Number(card.dataset.index);
     const checkbox = card.querySelector(".result-checkbox");
     const selected = state.selected.has(index);
@@ -512,6 +606,45 @@ function updateSelectionUI() {
   elements.resultsList.querySelectorAll(".single-download").forEach((button) => {
     button.disabled = state.isDownloading || button.dataset.downloadable === "false";
   });
+}
+
+async function fetchNetdiskLink(index) {
+  const episode = state.episodes.find((item) => Number(item.index) === index);
+  if (!episode || !isNetdiskEpisode(episode) || episode.pan_url) return;
+  const resourceId = String(episode.pan_id || "").trim();
+  if (!resourceId) {
+    showToast("该条资源缺少链接标识，请重新搜索。");
+    return;
+  }
+  if (state.netdiskPending.has(index)) return;
+  state.netdiskPending.add(index);
+  const buttons = elements.resultsList.querySelectorAll(
+    `.netdisk-fetch[data-index="${index}"], .inline-fetch[data-index="${index}"]`
+  );
+  buttons.forEach((button) => {
+    button.disabled = true;
+    if (button.classList.contains("inline-fetch")) button.textContent = "获取中…";
+  });
+  try {
+    const payload = await apiFetch("/api/netdisk/link", {
+      method: "POST",
+      body: JSON.stringify({ id: resourceId }),
+    });
+    const url = String(payload?.url || "").trim();
+    if (!url) throw new Error("empty");
+    episode.pan_url = url;
+    const row = elements.resultsList.querySelector(`.result-card[data-index="${index}"]`);
+    if (row) row.outerHTML = renderNetdiskRow(episode);
+    showToast("网盘链接已附加到结果列表", 2600);
+  } catch {
+    buttons.forEach((button) => {
+      button.disabled = false;
+      if (button.classList.contains("inline-fetch")) button.textContent = "获取链接";
+    });
+    showToast("当前环境下暂未获取到链接，请稍后重试。", 3600);
+  } finally {
+    state.netdiskPending.delete(index);
+  }
 }
 
 function updateAuditionButtons() {
@@ -737,6 +870,7 @@ function playEpisode(episode, queueIndexes, queuePos) {
 }
 
 function startAudition(episode) {
+  if (!episode || isNetdiskEpisode(episode)) return;
   const index = Number(episode.index);
   const audio = elements.auditionAudio;
   if (state.audition.index === index) {
@@ -972,7 +1106,7 @@ async function downloadBatch(episodes) {
     showToast("当前批次还在下载，请稍候。");
     return;
   }
-  const requested = episodes.filter(Boolean);
+  const requested = episodes.filter((episode) => episode && !isNetdiskEpisode(episode));
   if (!requested.length) {
     showToast("请先选择要下载的音频。");
     return;
@@ -1139,7 +1273,25 @@ function handleResultChange(event) {
 }
 
 function handleResultClick(event) {
-  const auditionButton = event.target.closest(".audition-button, .wave-button");
+  const netdiskFetchButton = event.target.closest(".netdisk-fetch, .inline-fetch");
+  if (netdiskFetchButton) {
+    event.preventDefault();
+    fetchNetdiskLink(Number(netdiskFetchButton.dataset.index));
+    return;
+  }
+  const copyButton = event.target.closest(".netdisk-copy");
+  if (copyButton) {
+    event.preventDefault();
+    const url = copyButton.dataset.url || "";
+    if (!url) return;
+    copyText(url).then((ok) => {
+      showToast(ok ? "网盘链接已复制" : "复制失败，请手动复制链接。", 2600);
+    });
+    return;
+  }
+  const netdiskCard = event.target.closest(".result-netdisk");
+  if (netdiskCard) return;
+  const auditionButton = event.target.closest(".audition-button, .wave-button, .audio-status-btn");
   if (auditionButton) {
     const index = Number(auditionButton.dataset.index);
     const episode = state.episodes.find((item) => Number(item.index) === index);
@@ -1154,7 +1306,9 @@ function handleResultClick(event) {
 }
 
 function handlePlaySelected() {
-  const ordered = state.episodes.filter((episode) => state.selected.has(Number(episode.index)));
+  const ordered = state.episodes.filter(
+    (episode) => !isNetdiskEpisode(episode) && state.selected.has(Number(episode.index))
+  );
   if (!ordered.length) {
     showToast("请先勾选要连播的曲目。");
     return;
@@ -1231,12 +1385,16 @@ function bindEvents() {
   elements.selectAll.addEventListener("change", () => {
     state.selected.clear();
     if (elements.selectAll.checked) {
-      state.episodes.forEach((episode) => state.selected.add(Number(episode.index)));
+      state.episodes.forEach((episode) => {
+        if (!isNetdiskEpisode(episode)) state.selected.add(Number(episode.index));
+      });
     }
     updateSelectionUI();
   });
   elements.downloadSelectedBtn.addEventListener("click", () => {
-    const chosen = state.episodes.filter((episode) => state.selected.has(Number(episode.index)));
+    const chosen = state.episodes.filter(
+      (episode) => !isNetdiskEpisode(episode) && state.selected.has(Number(episode.index))
+    );
     downloadBatch(chosen);
   });
   elements.playSelectedBtn.addEventListener("click", handlePlaySelected);

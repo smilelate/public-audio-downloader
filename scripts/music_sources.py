@@ -12,14 +12,21 @@ The module never scrapes streaming pages or bypasses login, paywall, or DRM.
 
 from __future__ import annotations
 
+import ast
+import gzip
+import html
 import json
 import os
+import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from kuwo_crypto import encrypt_query
 from public_audio import AudioDownloaderError, Episode, USER_AGENT
 
 API_TIMEOUT = 20
@@ -29,6 +36,22 @@ AUDIUS_SEARCH_URL = "https://api.audius.co/v1/tracks/search"
 ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
 ARCHIVE_METADATA_URL = "https://archive.org/metadata/"
 SOUNDCLOUD_TRACKS_URL = "https://api.soundcloud.com/tracks"
+LIUMING_API_BASE = "https://so.liumingye.cn"
+LIUMING_REFERER = LIUMING_API_BASE + "/"
+LIUMING_BROWSER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+NETDISK_SEARCH_LIMIT = 8
+NETDISK_PREFETCH_LIMIT = 2
+NETDISK_LINK_CACHE_SECONDS = 20 * 60
+KUWO_SEARCH_URL = "https://search.kuwo.cn/r.s"
+KUWO_MUSIC_INFO_URL = "https://wapi.kuwo.cn/api/www/music/musicInfo"
+ISOUDY_PARSE_URL = "https://api.isoudy.com/api/ajax.php"
+YUETING_REFERER = "https://www.yueting.net/tool/song/"
+YUETING_SEARCH_LIMIT = 8
+YUETING_LINK_CACHE_SECONDS = 15 * 60
+YUETING_QUALITY_ATTEMPTS = ("192kmp3", "flac|mp3|aac", "192kmp3")
 
 SOURCE_LABELS = {
     "rss": "公开 RSS",
@@ -36,20 +59,46 @@ SOURCE_LABELS = {
     "audius": "Audius",
     "archive": "Internet Archive",
     "soundcloud": "SoundCloud",
+    "netdisk": "网盘资源",
+    "yueting": "悦听音源",
 }
+
+NETDISK_LABELS = {
+    "quark": "夸克网盘",
+    "baidu": "百度网盘",
+}
+
+_NETDISK_LINK_CACHE: dict[str, tuple[float, str]] = {}
+_NETDISK_CACHE_LOCK = threading.Lock()
+_NETDISK_RESOURCE_ID = re.compile(r"^[A-Za-z0-9_-]{4,80}$")
+_YUETING_LINK_CACHE: dict[str, tuple[float, str]] = {}
+_YUETING_CACHE_LOCK = threading.Lock()
 
 AUDIO_EXTENSIONS = {".mp3", ".ogg", ".flac", ".wav", ".m4a", ".aac", ".opus"}
 ARCHIVE_FORMAT_ORDER = ("VBR MP3", "MP3", "128Kbps MP3", "64Kbps MP3", "Flac", "Ogg Vorbis", "WAVE", "AAC")
 
 
-def _http_json(url: str, headers: dict[str, str] | None = None, timeout: int = API_TIMEOUT) -> object:
+def _http_bytes(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = API_TIMEOUT,
+    *,
+    data: bytes | None = None,
+    method: str | None = None,
+    accept: str = "application/json",
+) -> bytes:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         raise AudioDownloaderError("外部音源接口必须使用 HTTP(S) 地址。")
-    request_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    request_headers = {"User-Agent": USER_AGENT, "Accept": accept}
     if headers:
         request_headers.update(headers)
-    request = urllib.request.Request(url, headers=request_headers)
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers=request_headers,
+        method=method or ("POST" if data is not None else "GET"),
+    )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read()
@@ -63,6 +112,46 @@ def _http_json(url: str, headers: dict[str, str] | None = None, timeout: int = A
         raise AudioDownloaderError(f"接口返回 HTTP {exc.code}{detail}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise AudioDownloaderError(f"接口连接失败：{exc}") from exc
+    if raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except OSError as exc:
+            raise AudioDownloaderError("接口返回了无法解析的压缩数据。") from exc
+    return raw
+
+
+def _http_text(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = API_TIMEOUT,
+    *,
+    data: bytes | None = None,
+    method: str | None = None,
+    accept: str = "*/*",
+) -> str:
+    raw = _http_bytes(
+        url,
+        headers=headers,
+        timeout=timeout,
+        data=data,
+        method=method,
+        accept=accept,
+    )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AudioDownloaderError("接口返回了无法解析的文本数据。") from exc
+
+
+def _http_json(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = API_TIMEOUT,
+    *,
+    data: bytes | None = None,
+    method: str | None = None,
+) -> object:
+    raw = _http_bytes(url, headers=headers, timeout=timeout, data=data, method=method)
     try:
         return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -487,6 +576,386 @@ def search_soundcloud(query: str, artist: str = "", limit: int = 20) -> list[Epi
     return episodes
 
 
+def _liumy_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+    headers = {
+        "User-Agent": LIUMING_BROWSER_AGENT,
+        "Accept": "application/json, text/plain, */*",
+        "Referer": LIUMING_REFERER,
+        "Origin": LIUMING_API_BASE,
+    }
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def _netdisk_url_allowed(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").casefold()
+    return host == "pan.quark.cn" or host == "pan.baidu.com" or host.endswith(".pan.baidu.com")
+
+
+def fetch_netdisk_url(resource_id: str) -> str:
+    """Resolve one Quark/Baidu share link through the public netdisk search API."""
+    resource_id = str(resource_id or "").strip()
+    if not _NETDISK_RESOURCE_ID.fullmatch(resource_id):
+        raise AudioDownloaderError("网盘资源标识无效。")
+    now = time.time()
+    with _NETDISK_CACHE_LOCK:
+        cached = _NETDISK_LINK_CACHE.get(resource_id)
+        if cached and now - cached[0] < NETDISK_LINK_CACHE_SECONDS and cached[1]:
+            return cached[1]
+    body = json.dumps({"id": resource_id}, ensure_ascii=False).encode("utf-8")
+    payload = _http_json(
+        f"{LIUMING_API_BASE}/api/source/geturl",
+        headers=_liumy_headers({"Content-Type": "application/json"}),
+        data=body,
+        method="POST",
+        timeout=API_TIMEOUT,
+    )
+    url = _https_or_empty(payload.get("url")) if isinstance(payload, dict) else ""
+    if not url or not _netdisk_url_allowed(url):
+        raise AudioDownloaderError("暂未获取到有效的网盘链接。")
+    with _NETDISK_CACHE_LOCK:
+        _NETDISK_LINK_CACHE[resource_id] = (time.time(), url)
+    return url
+
+
+def search_netdisk(query: str, artist: str = "", limit: int = NETDISK_SEARCH_LIMIT) -> list[Episode]:
+    """Search public Quark/Baidu netdisk resources and attach share links when possible."""
+    term = _join_term(query, artist)[:30].strip()
+    if not term:
+        return []
+    params = {"q": term, "page": "1", "pageSize": "10"}
+    payload = _http_json(
+        f"{LIUMING_API_BASE}/api/source/search?{urllib.parse.urlencode(params)}",
+        headers=_liumy_headers(),
+        timeout=API_TIMEOUT,
+    )
+    if not isinstance(payload, dict):
+        raise AudioDownloaderError("网盘资源接口返回格式异常。")
+    records = payload.get("data") if isinstance(payload.get("data"), list) else []
+    max_results = max(1, min(int(limit or NETDISK_SEARCH_LIMIT), NETDISK_SEARCH_LIMIT))
+    candidates: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_titles: set[tuple[str, str]] = set()
+    for item in records:
+        if not isinstance(item, dict):
+            continue
+        pan_type = str(item.get("type") or "").strip().casefold()
+        if pan_type not in NETDISK_LABELS:
+            continue
+        resource_id = str(item.get("id") or "").strip()
+        title = str(item.get("title") or "").strip()
+        if not _NETDISK_RESOURCE_ID.fullmatch(resource_id) or not title or resource_id in seen_ids:
+            continue
+        title_key = (pan_type, title.casefold())
+        if title_key in seen_titles:
+            continue
+        seen_ids.add(resource_id)
+        seen_titles.add(title_key)
+        candidates.append(item)
+        if len(candidates) >= max_results:
+            break
+    if not candidates:
+        return []
+
+    # Resolve only a small number of links during search; the rest load on demand
+    # from the result row to stay well inside the public API rate limit.
+    prefetch_ids: list[str] = []
+    prefetched_types: set[str] = set()
+    for item in candidates:
+        pan_type = str(item.get("type") or "").casefold()
+        if pan_type in prefetched_types:
+            continue
+        prefetched_types.add(pan_type)
+        prefetch_ids.append(str(item["id"]))
+        if len(prefetch_ids) >= NETDISK_PREFETCH_LIMIT:
+            break
+    for item in candidates:
+        if len(prefetch_ids) >= NETDISK_PREFETCH_LIMIT:
+            break
+        resource_id = str(item["id"])
+        if resource_id not in prefetch_ids:
+            prefetch_ids.append(resource_id)
+
+    resolved: dict[str, str] = {}
+    if prefetch_ids:
+        with ThreadPoolExecutor(max_workers=min(2, len(prefetch_ids))) as pool:
+            futures = {pool.submit(fetch_netdisk_url, resource_id): resource_id for resource_id in prefetch_ids}
+            for future, resource_id in futures.items():
+                try:
+                    resolved[resource_id] = future.result()
+                except (AudioDownloaderError, OSError, ValueError):
+                    resolved[resource_id] = ""
+
+    episodes: list[Episode] = []
+    for item in candidates:
+        pan_type = str(item.get("type") or "").casefold()
+        resource_id = str(item.get("id") or "").strip()
+        created = str(item.get("createdAt") or "").strip()[:10]
+        category = str(item.get("cat") or "").strip() or "网盘资源"
+        episodes.append(
+            Episode(
+                index=0,
+                title=str(item.get("title") or "网盘资源").strip(),
+                podcast=category,
+                author=NETDISK_LABELS[pan_type],
+                feed_url="",
+                page_url="",
+                enclosure_url="",
+                enclosure_type="",
+                declared_length=0,
+                description="",
+                pub_date=created,
+                source="netdisk",
+                source_label=SOURCE_LABELS["netdisk"],
+                license="",
+                cover_url="",
+                download_url="",
+                download_allowed=False,
+                duration=0,
+                pan_type=pan_type,
+                pan_url=resolved.get(resource_id, ""),
+                pan_id=resource_id,
+                category=category,
+            )
+        )
+    return episodes
+
+
+def _clean_kuwo_text(value: object) -> str:
+    text = str(value or "")
+    for escaped, plain in (("\\u0026", "&"), ("\\u0027", "'"), ("\\/", "/"), ("\\&#039;", "'")):
+        text = text.replace(escaped, plain)
+    text = html.unescape(text).replace("\xa0", " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _parse_kuwo_search_payload(text: str) -> dict:
+    cleaned = text.strip().lstrip("\ufeff")
+    if not cleaned:
+        return {}
+    try:
+        data = ast.literal_eval(cleaned)
+        if isinstance(data, dict):
+            return data
+    except (ValueError, SyntaxError):
+        pass
+    try:
+        data = json.loads(cleaned)
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError:
+        pass
+    return {}
+
+
+def _yueting_url_allowed(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").casefold()
+    return host == "kuwo.cn" or host.endswith(".kuwo.cn")
+
+
+def _yueting_is_preview_url(url: str) -> bool:
+    """Detect short trial clips returned by the upstream parser for some tracks."""
+    parsed = urllib.parse.urlparse(url)
+    if "/lx/resource/" in parsed.path.casefold():
+        return True
+    return bool(re.search(r"(?:^|&)bitrate\$1(?:&|$)", parsed.query))
+
+
+def _request_yueting_url(mid: str, name: str, singer: str, album: str, quality: str) -> str:
+    query_string = (
+        "user=0&android_id=0&prod=kwplayer_ar_8.5.5.0&corp=kuwo&newver=3"
+        f"&vipver=8.5.5.0&source=kwplayer_ar_8.5.5.0_apk_keluze.apk&p2p=1"
+        f"&notrace=0&type=convert_url2&br={quality}&format=mp3&sig=0"
+        f"&rid={mid}&priority=bitrate&loginUid=0&network=WIFI&loginSid=0&mode=download"
+    )
+    body = urllib.parse.urlencode(
+        {
+            "mid": mid,
+            "token": encrypt_query(query_string),
+            "name": name,
+            "singer": singer,
+            "album": album,
+        }
+    ).encode("utf-8")
+    payload = _http_json(
+        ISOUDY_PARSE_URL,
+        headers={
+            "User-Agent": LIUMING_BROWSER_AGENT,
+            "Referer": f"{YUETING_REFERER}?song={mid}",
+            "Origin": "https://www.yueting.net",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+        data=body,
+        method="POST",
+        timeout=API_TIMEOUT,
+    )
+    data = payload.get("data") if isinstance(payload, dict) else None
+    url = _https_or_empty(data.get("url") if isinstance(data, dict) else "")
+    if not url or not _yueting_url_allowed(url):
+        return ""
+    return url
+
+
+def _fetch_yueting_download_url(mid: str, name: str, singer: str, album: str) -> str:
+    """Retry the parser until a full-length MP3 is returned instead of a 12s trial clip."""
+    for quality in YUETING_QUALITY_ATTEMPTS:
+        try:
+            url = _request_yueting_url(mid, name, singer, album, quality)
+        except AudioDownloaderError:
+            continue
+        if url and not _yueting_is_preview_url(url):
+            return url
+    return ""
+
+
+def _resolve_yueting_track(candidate: dict) -> dict | None:
+    mid = str(candidate.get("mid") or "").strip()
+    if not mid.isdigit():
+        return None
+    now = time.time()
+    with _YUETING_CACHE_LOCK:
+        cached = _YUETING_LINK_CACHE.get(mid)
+        if cached and now - cached[0] < YUETING_LINK_CACHE_SECONDS:
+            return dict(cached[1])
+    name = candidate.get("name") or ""
+    singer = candidate.get("artist") or ""
+    album = candidate.get("album") or ""
+    cover = ""
+    duration = int(candidate.get("duration") or 0)
+    try:
+        info_payload = _http_json(
+            f"{KUWO_MUSIC_INFO_URL}?mid={urllib.parse.quote(mid)}&httpsStatus=1",
+            headers={
+                "User-Agent": LIUMING_BROWSER_AGENT,
+                "Referer": "https://www.yueting.net/",
+                "Accept": "application/json, text/plain, */*",
+            },
+            timeout=API_TIMEOUT,
+        )
+        info = info_payload.get("data") if isinstance(info_payload, dict) else None
+        if isinstance(info, dict):
+            name = _clean_kuwo_text(info.get("name")) or name
+            singer = _clean_kuwo_text(info.get("artist")) or singer
+            album = _clean_kuwo_text(info.get("album")) or album
+            cover = _https_or_empty(info.get("pic") or info.get("albumpic"))
+            info_duration = int(float(info.get("duration") or 0))
+            if info_duration > 0:
+                duration = info_duration
+    except (AudioDownloaderError, TypeError, ValueError):
+        pass
+    if not name or not singer:
+        return None
+    url = _fetch_yueting_download_url(mid, name, singer, album)
+    if not url:
+        return None
+    track = {
+        "mid": mid,
+        "name": name,
+        "artist": singer,
+        "album": album,
+        "cover": cover,
+        "duration": duration,
+        "url": url,
+    }
+    with _YUETING_CACHE_LOCK:
+        _YUETING_LINK_CACHE[mid] = (time.time(), track)
+    return dict(track)
+
+
+def search_yueting(query: str, artist: str = "", limit: int = YUETING_SEARCH_LIMIT) -> list[Episode]:
+    """Search the public music source used by the web parser and attach MP3 links."""
+    term = _join_term(query, artist)[:38].strip()
+    if not term:
+        return []
+    params = {
+        "all": term,
+        "ft": "music",
+        "client": "kt",
+        "cluster": "0",
+        "rformat": "json",
+        "encoding": "utf8",
+        "vipver": "MUSIC_8.0.3.1",
+        "pn": "0",
+        "rn": "10",
+    }
+    text = _http_text(
+        f"{KUWO_SEARCH_URL}?{urllib.parse.urlencode(params)}",
+        headers={
+            "User-Agent": LIUMING_BROWSER_AGENT,
+            "Referer": "https://www.yueting.net/",
+            "Accept": "*/*",
+        },
+        timeout=API_TIMEOUT,
+    )
+    payload = _parse_kuwo_search_payload(text)
+    rows = payload.get("abslist") if isinstance(payload.get("abslist"), list) else []
+    candidates: list[dict] = []
+    seen_mids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        music_id = str(row.get("MUSICRID") or "")
+        mid = music_id.split("_")[-1] if "_" in music_id else music_id
+        if not mid.isdigit() or mid in seen_mids:
+            continue
+        seen_mids.add(mid)
+        candidates.append(
+            {
+                "mid": mid,
+                "name": _clean_kuwo_text(row.get("SONGNAME")),
+                "artist": _clean_kuwo_text(row.get("ARTIST")),
+                "album": _clean_kuwo_text(row.get("ALBUM")),
+                "duration": int(float(row.get("DURATION") or 0)),
+            }
+        )
+        if len(candidates) >= max(1, min(limit, YUETING_SEARCH_LIMIT)) + 2:
+            break
+    if not candidates:
+        return []
+    resolved: list[dict | None] = []
+    with ThreadPoolExecutor(max_workers=min(3, len(candidates))) as pool:
+        resolved = list(pool.map(_resolve_yueting_track, candidates))
+    episodes: list[Episode] = []
+    for track in resolved:
+        if not track:
+            continue
+        episodes.append(
+            Episode(
+                index=0,
+                title=track["name"],
+                podcast=track["album"] or "悦听音源",
+                author=track["artist"],
+                feed_url="",
+                page_url="",
+                enclosure_url=track["url"],
+                enclosure_type="audio/mpeg",
+                declared_length=0,
+                description="",
+                pub_date="",
+                source="yueting",
+                source_label=SOURCE_LABELS["yueting"],
+                license="",
+                cover_url=track["cover"],
+                download_url=track["url"],
+                download_allowed=True,
+                duration=int(track["duration"] or 0),
+                category=track["album"] or "悦听音源",
+            )
+        )
+        if len(episodes) >= max(1, min(limit, YUETING_SEARCH_LIMIT)):
+            break
+    return episodes
+
+
 def search_music_source(source: str, query: str, artist: str = "", jamendo_client_id: str = "", limit: int = 20) -> list[Episode]:
     """Dispatch one API source search. Raises AudioDownloaderError for expected failures."""
     source = source.strip().casefold()
@@ -498,4 +967,8 @@ def search_music_source(source: str, query: str, artist: str = "", jamendo_clien
         return search_archive(query, artist, limit=min(limit, 8))
     if source == "soundcloud":
         return search_soundcloud(query, artist, limit=limit)
+    if source == "netdisk":
+        return search_netdisk(query, artist, limit=min(limit, NETDISK_SEARCH_LIMIT))
+    if source == "yueting":
+        return search_yueting(query, artist, limit=min(limit, YUETING_SEARCH_LIMIT))
     raise AudioDownloaderError(f"不支持的 API 音源：{source}")

@@ -2811,3 +2811,219 @@ body *::after {
     height: 26px;
   }
 }
+
+/* Netdisk and direct audio link rows */
+.netdisk-mark {
+  grid-area: check;
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--green-soft);
+  color: var(--green-deep);
+  font-size: 9px;
+  line-height: 1;
+}
+
+.result-card.result-netdisk:hover {
+  background: #fafdfb;
+}
+
+.netdisk-cover {
+  background: linear-gradient(135deg, #3f8cff, #1d5ed0);
+}
+
+.netdisk-cover-baidu {
+  background: linear-gradient(135deg, #4f7cff, #1c44ba);
+}
+
+.result-netdisk .result-author::before {
+  content: "";
+  margin: 0;
+}
+
+.result-link-cell {
+  grid-area: wave;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.inline-link {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--green-deep);
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inline-link:hover {
+  color: var(--green);
+}
+
+.link-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green-deep);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.link-status:hover {
+  color: var(--green-deep);
+  filter: brightness(0.97);
+}
+
+.link-status-download {
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+}
+
+.link-status-download:hover {
+  background: #009a60;
+  color: #fff;
+}
+
+.link-status-listen::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+  border-left: 4.5px solid currentColor;
+}
+
+.inline-fetch {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 9px;
+  border: 1px solid rgba(0, 171, 108, 0.35);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--green-deep);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.inline-fetch:hover {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green-deep);
+}
+
+.inline-fetch:disabled {
+  color: var(--muted);
+  text-decoration: none;
+  cursor: wait;
+}
+
+.netdisk-provider {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green-deep);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.netdisk-provider-quark {
+  background: #eaf5ff;
+  color: #1b62c4;
+}
+
+.netdisk-provider-baidu {
+  background: #edf2ff;
+  color: #2851b8;
+}
+
+.result-netdisk .result-bitrate {
+  background: #f3f5f4;
+  color: var(--muted);
+}
+
+.result-netdisk .result-actions {
+  gap: 4px;
+}
+
+a.icon-action {
+  text-decoration: none;
+}
+
+button.icon-action {
+  font: inherit;
+}
+
+.netdisk-fetch:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.tag.tag-source.source-netdisk {
+  background: var(--green-soft);
+  color: var(--green-deep);
+}
+
+.tag.tag-source.source-yueting {
+  background: #e9f7ff;
+  color: #1a6b9a;
+}
+
+@media (max-width: 1180px) {
+  .result-card.result-netdisk,
+  .result-card.has-link {
+    grid-template-columns: 18px 38px minmax(0, 1.15fr) minmax(104px, 0.75fr) 128px 64px;
+    grid-template-areas: "check cover info wave meta actions";
+  }
+
+  .result-card.result-netdisk .result-tags-col,
+  .result-card.has-link .result-tags-col {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .result-card.result-netdisk,
+  .result-card.has-link {
+    grid-template-columns: 16px 34px minmax(0, 1fr) 60px;
+    grid-template-areas: "check cover info actions";
+  }
+
+  .result-card.result-netdisk .result-meta-col,
+  .result-card.has-link .result-meta-col,
+  .result-card.result-netdisk .result-link-cell,
+  .result-card.has-link .result-link-cell {
+    display: none;
+  }
+}
