@@ -15,21 +15,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check chunks present
-        id: check
+      - name: Run import
+        id: imp
         run: |
-          if [ -f _sync/chunk_04.txt ] && [ -f _sync/chunk_03.txt ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
+          set -uo pipefail
+          mkdir -p _sync
+          LOG="_sync/report.txt"
+          : > "$LOG"
+          echo "start $(date -u +%FT%TZ)" >> "$LOG"
+          echo "sha=${{ github.sha }}" >> "$LOG"
+          if [ ! -f _sync/chunk_04.txt ]; then
+            echo "not-ready" >> "$LOG"
+            echo "state=skip" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
-      - name: Verify chunks and archive
-        id: verify
-        if: steps.check.outputs.ready == 'true'
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import hashlib, pathlib, base64
+          echo "--- verify ---" >> "$LOG"
+          python3 - >> "$LOG" 2>&1 <<'PY'
+          import hashlib, pathlib, base64, sys
           expected = {
               "chunk_00.txt": "028c01c94550d0b4a6df3171e61f28b193280ef77b70d0abce8832f1468c3b20",
               "chunk_01.txt": "a3636ee36c16bd78097ff9908eb63baa6fa7b4b1c905badf7a20ce3aad6cf6af",
@@ -39,23 +42,21 @@ jobs:
           }
           tar_expected = "0deb899f7a3d6830be199694019191fedd684618d3529e56e8751edd9b94c484"
           d = pathlib.Path("_sync")
-          lines = []
           ok = True
           parts = []
           for name, want in expected.items():
               p = d / name
               if not p.exists():
                   ok = False
-                  lines.append(f"missing {name}")
+                  print(f"missing {name}")
                   continue
               raw = p.read_bytes()
               got = hashlib.sha256(raw).hexdigest()
               match = got == want
-              lines.append(f"{name} bytes={len(raw)} sha256={got} match={match}")
+              print(f"{name} bytes={len(raw)} sha256={got} match={match}")
               if not match:
                   ok = False
               parts.append(raw)
-          tarsha = ""
           if ok:
               joined = b"".join(parts)
               try:
@@ -63,52 +64,69 @@ jobs:
                   tarsha = hashlib.sha256(tar_bytes).hexdigest()
                   if tarsha != tar_expected:
                       ok = False
-                  lines.append(f"tar bytes={len(tar_bytes)} sha256={tarsha} match={tarsha == tar_expected}")
+                  print(f"tar bytes={len(tar_bytes)} sha256={tarsha} match={tarsha == tar_expected}")
               except Exception as exc:
                   ok = False
-                  lines.append(f"base64 decode error: {exc}")
-          lines.append(f"ok={ok}")
-          report = "\n".join(lines)
-          (d / "status.txt").write_text(report + "\n", encoding="utf-8")
-          print(f"ok={'true' if ok else 'false'}")
+                  print(f"base64 decode error: {exc}")
+          print(f"verify_ok={ok}")
+          sys.exit(0 if ok else 1)
           PY
+          if [ $? -ne 0 ]; then
+            echo "verify failed" >> "$LOG"
+            echo "state=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
-      - name: Decode, extract and rebuild icon
-        if: steps.check.outputs.ready == 'true' && steps.verify.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
+          echo "--- decode ---" >> "$LOG"
           cat _sync/chunk_00.txt _sync/chunk_01.txt _sync/chunk_02.txt _sync/chunk_03.txt _sync/chunk_04.txt | base64 -d > /tmp/pad_sync.tar.gz
-          sha256sum /tmp/pad_sync.tar.gz
-          tar -xzf /tmp/pad_sync.tar.gz -C .
-          python3 -m pip install --quiet pillow
-          python3 scripts/generate_icon.py
-          ls -la assets
+          if [ $? -ne 0 ]; then
+            echo "decode failed" >> "$LOG"
+            echo "state=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sha256sum /tmp/pad_sync.tar.gz >> "$LOG" 2>&1
 
-      - name: Commit success and cleanup
-        if: steps.check.outputs.ready == 'true' && steps.verify.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
+          echo "--- extract ---" >> "$LOG"
+          tar -xzf /tmp/pad_sync.tar.gz -C . >> "$LOG" 2>&1
+          if [ $? -ne 0 ]; then
+            echo "extract failed" >> "$LOG"
+            echo "state=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "--- pillow ---" >> "$LOG"
+          python3 -m pip install --quiet pillow >> "$LOG" 2>&1 || true
+
+          echo "--- icon ---" >> "$LOG"
+          python3 scripts/generate_icon.py >> "$LOG" 2>&1
+          if [ $? -ne 0 ] || [ ! -f assets/app_icon.ico ]; then
+            echo "icon failed" >> "$LOG"
+            echo "state=failed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ls -la assets >> "$LOG" 2>&1
+
           rm -rf _sync
           rm -f .github/workflows/import_sync.yml
+          echo "state=success" >> "$GITHUB_OUTPUT"
+
+      - name: Commit result
+        if: always()
+        run: |
+          set -uo pipefail
           git config user.name "sync-bot"
           git config user.email "sync-bot@users.noreply.github.com"
           git add -A
-          git commit -m "feat: 天天下载 v0.4.0（网盘+悦听音源、状态胶囊、音乐图标）"
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            exit 0
+          fi
+          if [ "${{ steps.imp.outputs.state }}" = "success" ]; then
+            git commit -m "feat: 天天下载 v0.4.0（网盘+悦听音源、状态胶囊、音乐图标）"
+          else
+            git commit -m "chore: 同步诊断报告 (${{ steps.imp.outputs.state }})"
+          fi
           for i in 1 2 3 4 5; do
             if git push origin HEAD:main; then echo pushed; break; fi
             sleep 6
           done
-
-      - name: Commit failure report
-        if: steps.check.outputs.ready == 'true' && steps.verify.outputs.ok != 'true'
-        run: |
-          git config user.name "sync-bot"
-          git config user.email "sync-bot@users.noreply.github.com"
-          git add _sync/status.txt
-          git commit -m "chore: 同步分片校验失败报告" || true
-          for i in 1 2 3; do
-            if git push origin HEAD:main; then break; fi
-            sleep 6
-          done
-          cat _sync/status.txt
-          exit 1
