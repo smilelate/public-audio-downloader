@@ -1,0 +1,114 @@
+name: Import v0.4.0 sync
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check chunks present
+        id: check
+        run: |
+          if [ -f _sync/chunk_04.txt ] && [ -f _sync/chunk_03.txt ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify chunks and archive
+        id: verify
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, pathlib, base64
+          expected = {
+              "chunk_00.txt": "028c01c94550d0b4a6df3171e61f28b193280ef77b70d0abce8832f1468c3b20",
+              "chunk_01.txt": "a3636ee36c16bd78097ff9908eb63baa6fa7b4b1c905badf7a20ce3aad6cf6af",
+              "chunk_02.txt": "bc40478c709249668dc7188819e540ccd3a30838e2f9d9ce0dc5094a47785525",
+              "chunk_03.txt": "c4f7d63ecb8a4d119d10bd674726c3973d003c6901c9a068e2ea73be670b86b5",
+              "chunk_04.txt": "66338ac6ffb645e9bc05f162cba684846d4f52cf5185f759d90d06c62a0cc35b",
+          }
+          tar_expected = "0deb899f7a3d6830be199694019191fedd684618d3529e56e8751edd9b94c484"
+          d = pathlib.Path("_sync")
+          lines = []
+          ok = True
+          parts = []
+          for name, want in expected.items():
+              p = d / name
+              if not p.exists():
+                  ok = False
+                  lines.append(f"missing {name}")
+                  continue
+              raw = p.read_bytes()
+              got = hashlib.sha256(raw).hexdigest()
+              match = got == want
+              lines.append(f"{name} bytes={len(raw)} sha256={got} match={match}")
+              if not match:
+                  ok = False
+              parts.append(raw)
+          tarsha = ""
+          if ok:
+              joined = b"".join(parts)
+              try:
+                  tar_bytes = base64.b64decode(joined, validate=True)
+                  tarsha = hashlib.sha256(tar_bytes).hexdigest()
+                  if tarsha != tar_expected:
+                      ok = False
+                  lines.append(f"tar bytes={len(tar_bytes)} sha256={tarsha} match={tarsha == tar_expected}")
+              except Exception as exc:
+                  ok = False
+                  lines.append(f"base64 decode error: {exc}")
+          lines.append(f"ok={ok}")
+          report = "\n".join(lines)
+          (d / "status.txt").write_text(report + "\n", encoding="utf-8")
+          print(f"ok={'true' if ok else 'false'}")
+          PY
+
+      - name: Decode, extract and rebuild icon
+        if: steps.check.outputs.ready == 'true' && steps.verify.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          cat _sync/chunk_00.txt _sync/chunk_01.txt _sync/chunk_02.txt _sync/chunk_03.txt _sync/chunk_04.txt | base64 -d > /tmp/pad_sync.tar.gz
+          sha256sum /tmp/pad_sync.tar.gz
+          tar -xzf /tmp/pad_sync.tar.gz -C .
+          python3 -m pip install --quiet pillow
+          python3 scripts/generate_icon.py
+          ls -la assets
+
+      - name: Commit success and cleanup
+        if: steps.check.outputs.ready == 'true' && steps.verify.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          rm -rf _sync
+          rm -f .github/workflows/import_sync.yml
+          git config user.name "sync-bot"
+          git config user.email "sync-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: 天天下载 v0.4.0（网盘+悦听音源、状态胶囊、音乐图标）"
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:main; then echo pushed; break; fi
+            sleep 6
+          done
+
+      - name: Commit failure report
+        if: steps.check.outputs.ready == 'true' && steps.verify.outputs.ok != 'true'
+        run: |
+          git config user.name "sync-bot"
+          git config user.email "sync-bot@users.noreply.github.com"
+          git add _sync/status.txt
+          git commit -m "chore: 同步分片校验失败报告" || true
+          for i in 1 2 3; do
+            if git push origin HEAD:main; then break; fi
+            sleep 6
+          done
+          cat _sync/status.txt
+          exit 1
