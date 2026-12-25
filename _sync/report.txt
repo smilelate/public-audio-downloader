@@ -1,0 +1,9 @@
+start 2026-12-25T10:37:34Z
+sha=8b7900b4717d9792b4b4235101d8d0d87c1ef0ba
+--- verify ---
+chunk_00.txt bytes=24000 sha256=becff95f6d93e54f41e6a06ee13200689ee008b94c0fecb1ff0823030ee2cb50 match=False
+chunk_01.txt bytes=24000 sha256=a3636ee36c16bd78097ff9908eb63baa6fa7b4b1c905badf7a20ce3aad6cf6af match=True
+chunk_02.txt bytes=24000 sha256=bc40478c709249668dc7188819e540ccd3a30838e2f9d9ce0dc5094a47785525 match=True
+chunk_03.txt bytes=24000 sha256=c4f7d63ecb8a4d119d10bd674726c3973d003c6901c9a068e2ea73be670b86b5 match=True
+chunk_04.txt bytes=21644 sha256=66338ac6ffb645e9bc05f162cba684846d4f52cf5185f759d90d06c62a0cc35b match=True
+verify_ok=False
