@@ -32,7 +32,7 @@ jobs:
 
           echo "--- verify ---" >> "$LOG"
           python3 - >> "$LOG" 2>&1 <<'PY'
-          import hashlib, pathlib, base64, sys
+          import hashlib, pathlib, base64, sys, json
           expected = {
               "chunk_00.txt": "028c01c94550d0b4a6df3171e61f28b193280ef77b70d0abce8832f1468c3b20",
               "chunk_01.txt": "a3636ee36c16bd78097ff9908eb63baa6fa7b4b1c905badf7a20ce3aad6cf6af",
@@ -42,6 +42,10 @@ jobs:
           }
           tar_expected = "0deb899f7a3d6830be199694019191fedd684618d3529e56e8751edd9b94c484"
           d = pathlib.Path("_sync")
+          patch = {}
+          pp = d / "patch.json"
+          if pp.exists():
+              patch = json.loads(pp.read_text(encoding="utf-8"))
           ok = True
           parts = []
           for name, want in expected.items():
@@ -52,6 +56,16 @@ jobs:
                   continue
               raw = p.read_bytes()
               got = hashlib.sha256(raw).hexdigest()
+              if got != want and name in patch:
+                  txt = raw.decode("utf-8")
+                  for idx, ch in patch[name].items():
+                      i = int(idx)
+                      old = txt[i]
+                      txt = txt[:i] + ch + txt[i + 1:]
+                      print(f"patch {name}[{i}] {old!r} -> {ch!r}")
+                  raw = txt.encode("utf-8")
+                  p.write_bytes(raw)
+                  got = hashlib.sha256(raw).hexdigest()
               match = got == want
               print(f"{name} bytes={len(raw)} sha256={got} match={match}")
               if not match:
