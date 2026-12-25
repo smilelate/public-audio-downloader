@@ -92,7 +92,7 @@ python scripts/web_app.py
 python scripts/app_entry.py
 ```
 
-程序会启动仅限本机的服务并自动打开 `http://127.0.0.1:8765/`；如果端口被占用，会自动改用空闲端口并在终端打印实际地址。
+程序会启动仅限本机的服务并自动打开 `http://127.0.0.1:8765/`；如果端口被占用，会自动改用空闲端口并在终端打印实际地址。Windows 下采用独占绑定，旧版本或其它程序无法与当前实例共享同一端口；再次启动同版本程序时会直接打开已运行的工作台。
 
 操作流程：
 
@@ -257,7 +257,7 @@ Linux/macOS：~/.local/share/public-audio-downloader/manifests/
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖 RSS 解析、标题与别名匹配、编号选择、文件名清理、嵌套下载地址、HTML 服务配置、公开搜索接口、试听流式转发、码率校验、后台下载任务进度、在线同步歌词解析与来源清单隔离（共 25 项，无需联网）。
+测试覆盖 RSS 解析、标题与别名匹配、编号选择、文件名清理、嵌套下载地址、HTML 服务配置、公开搜索接口、试听流式转发、码率校验、后台下载任务进度、在线同步歌词解析、来源清单隔离、七类音源适配、令牌加密向量以及端口独占与冲突自愈（共 49 项，无需联网）。
 
 ## 项目结构
 
@@ -275,18 +275,29 @@ public-audio-downloader/
 ├── .github/
 │   └── workflows/
 │       └── tests.yml
+├── assets/
+│   ├── app_icon.ico
+│   └── app_icon.png
+├── docs/
+│   ├── 技术交底书.html
+│   └── 特点说明.html
 ├── scripts/
 │   ├── public_audio.py
+│   ├── music_sources.py
+│   ├── kuwo_crypto.py
 │   ├── lyrics.py
 │   ├── web_app.py
-│   └── app_entry.py
+│   ├── app_entry.py
+│   └── generate_icon.py
 ├── web/
 │   ├── index.html
 │   ├── styles.css
-│   └── app.js
+│   ├── app.js
+│   └── guard.js
 └── tests/
     ├── test_public_audio.py
     ├── test_lyrics.py
+    ├── test_music_sources.py
     └── test_web_app.py
 ```
 

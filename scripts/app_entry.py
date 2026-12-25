@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 
 HELP_TEXT = f"""PublicAudioDownloader {APP_VERSION}
 

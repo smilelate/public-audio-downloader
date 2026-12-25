@@ -23,7 +23,7 @@ function loadSavedSources() {
 
 const state = {
   config: {
-    version: "0.4.0",
+    version: "0.4.1",
     default_output: "",
     bitrates: [96, 128, 192, 320],
     search_sources: KNOWN_SOURCES,

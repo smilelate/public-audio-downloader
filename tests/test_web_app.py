@@ -67,7 +67,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(status, 200)
         config = json.loads(body.decode("utf-8"))
         self.assertEqual(config["bitrates"], [96, 128, 192, 320])
-        self.assertEqual(config["version"], "0.4.0")
+        self.assertEqual(config["version"], "0.4.1")
         status, headers, page = self.get("/")
         self.assertEqual(status, 200)
         self.assertIn("天天下载", page.decode("utf-8"))
@@ -78,6 +78,15 @@ class WebAppTests(unittest.TestCase):
             web_app.existing_service_url(self.server.server_address[1]),
             self.base_url + "/",
         )
+
+    def test_port_conflict_moves_to_next_port_and_finds_running_service(self):
+        first_port = self.server.server_address[1]
+        self.assertEqual(web_app.find_running_service_url(first_port), self.base_url + "/")
+        second = web_app.create_server(first_port)
+        try:
+            self.assertNotEqual(second.server_address[1], first_port)
+        finally:
+            second.server_close()
 
     def test_windows_build_has_no_console_window(self):
         spec = (Path(__file__).parents[1] / "PublicAudioDownloader.spec").read_text(encoding="utf-8")

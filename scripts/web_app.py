@@ -7,6 +7,7 @@ import argparse
 import json
 import mimetypes
 import os
+import socket
 import sys
 import threading
 import urllib.error
@@ -30,7 +31,7 @@ from public_audio import (
     request_headers_for,
 )
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 ALLOWED_BITRATES = (96, 128, 192, 320)
 SEARCH_SOURCES = ("rss", "jamendo", "audius", "archive", "soundcloud", "netdisk", "yueting")
 MAX_REQUEST_BYTES = 1_000_000
@@ -519,18 +520,46 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_json({"job_id": job_id, "job": job}, 202)
 
 
+PORT_SCAN_LIMIT = 20
+
+
 class LocalServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # Windows 上 SO_REUSEADDR 允许多个进程同时占用同一端口，旧实例会抢走请求导致 404；
+    # 这里改为独占绑定，端口被占用时由 create_server 自动换用下一个可用端口。
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
+
+def candidate_ports(port: int) -> list[int]:
+    if port <= 0:
+        return [port]
+    return list(range(port, port + PORT_SCAN_LIMIT))
 
 
 def create_server(port: int = 8765, host: str = "127.0.0.1") -> LocalServer:
+    last_error: OSError | None = None
+    for candidate in candidate_ports(port):
+        try:
+            return LocalServer((host, candidate), AppHandler)
+        except OSError as exc:
+            last_error = exc
+    if port == 0 and last_error is not None:
+        raise last_error
     try:
-        return LocalServer((host, port), AppHandler)
+        return LocalServer((host, port if port == 0 else 0), AppHandler)
     except OSError:
-        if port == 0:
-            raise
-        return LocalServer((host, 0), AppHandler)
+        if last_error is not None:
+            raise last_error
+        raise
 
 
 def existing_service_url(port: int) -> str:
@@ -554,9 +583,17 @@ def existing_service_url(port: int) -> str:
     return ""
 
 
+def find_running_service_url(port: int) -> str:
+    for candidate in candidate_ports(port):
+        url = existing_service_url(candidate)
+        if url:
+            return url
+    return ""
+
+
 def run_server(port: int = 8765, open_browser: bool = True) -> int:
     if open_browser:
-        existing_url = existing_service_url(port)
+        existing_url = find_running_service_url(port)
         if existing_url:
             try:
                 webbrowser.open(existing_url)
